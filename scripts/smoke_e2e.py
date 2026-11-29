@@ -63,7 +63,9 @@ def main() -> int:
     env = os.environ.copy()
     env.update({
         "PYTHONPATH": str(ROOT / "src"),
-        "AUDIT_DB_URL": (tmp / "audit.db").as_uri().replace("file:///", "sqlite:///"),
+        # Not Path.as_uri().replace(...): on POSIX that yields sqlite:///tmp/...,
+        # which names a path relative to the service's working directory.
+        "AUDIT_DB_URL": f"sqlite:///{tmp / 'audit.db'}",
         "AUDIT_SERVICE_TOKEN": "smoke-svc-token",
         "AUDIT_KEY_PROVIDER": "local",
         "AUDIT_PRIVATE_KEY_PATH": str(tmp / "priv.pem"),
