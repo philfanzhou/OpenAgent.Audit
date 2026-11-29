@@ -192,7 +192,7 @@ def main() -> int:
                      for a in span["attributes"]}
             assert attrs["langfuse.session.id"] == "smoke-conv-1"
             assert attrs["langfuse.user.id"] == "usr_smoke_1"
-            assert attrs["langfuse.tag.agent"] == "cs-bot"
+            assert attrs["langfuse.tag.agent"] == "agent:cs-bot"
             assert attrs["http.request.method"] == "POST"  # untouched
         print("[ok] masked OTLP/JSON forwarded to Langfuse, plaintext never left the gateway")
 
