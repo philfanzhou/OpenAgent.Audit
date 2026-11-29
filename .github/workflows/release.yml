@@ -142,9 +142,12 @@ jobs:
           name: openagent-audit-${{ needs.validate-version.outputs.number }}
           path: bundle
 
+      # This job has no repository checkout, so gh is told which repository to
+      # publish to.
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           VERSION_TAG: ${{ github.ref_name }}
           PRERELEASE: ${{ needs.validate-version.outputs.prerelease }}
         run: |
