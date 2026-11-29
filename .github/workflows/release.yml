@@ -1,0 +1,158 @@
+name: Release
+
+# 发版流水线：v*.*.* 标签触发。先校验版本号并复用 CI 验证源码，然后构建镜像、
+# 导出离线包，最后创建 GitHub Release 并附上离线包。
+#
+# 带 "-" 的标签（如 v0.1.0-rc.1）按预发布处理：Release 标记为 Pre-release，
+# 离线包里只有带版本号的镜像标签，不带 latest。
+#
+# 手动触发只演练到导出离线包为止，不创建 Release。版本规则见 docs/RELEASING.md。
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 演练用的版本号（不带 v 前缀），留空则为 0.0.0-dev.<运行序号>；演练不创建 Release
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate-version:
+    name: Validate version tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      number: ${{ steps.version.outputs.number }}
+    steps:
+      - name: Validate semantic version
+        id: version
+        env:
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/') }}
+          VERSION_TAG: ${{ github.ref_name }}
+          REHEARSAL_VERSION: ${{ inputs.version }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          pattern='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          if [[ "$IS_TAG" != "true" ]]; then
+            # Manual rehearsal on a branch: nothing is published, so an
+            # unpublished-style version is used unless one was supplied.
+            number="${REHEARSAL_VERSION:-0.0.0-dev.$RUN_NUMBER}"
+            if [[ ! "$number" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "Rehearsal version must be a semantic version without the v prefix, for example 1.2.3-rc.1" >&2
+              exit 1
+            fi
+          else
+            if [[ ! "$VERSION_TAG" =~ $pattern ]]; then
+              echo "Tag must use semantic versioning, for example v1.2.3 or v1.2.3-rc.1" >&2
+              exit 1
+            fi
+            # The tag without its v prefix: what the image tag and the
+            # offline bundle are named after.
+            number="${VERSION_TAG#v}"
+          fi
+          if [[ "$number" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+
+  verify:
+    name: Verify release source
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  image:
+    name: Build image and offline bundle
+    needs: [validate-version, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.validate-version.outputs.number }}
+      PRERELEASE: ${{ needs.validate-version.outputs.prerelease }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Build image
+        run: |
+          tags=(--tag "openagent-audit:$VERSION")
+          # latest moves only for a stable release.
+          if [[ "$PRERELEASE" != "true" ]]; then
+            tags+=(--tag openagent-audit:latest)
+          fi
+          docker build "${tags[@]}" \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            .
+
+      - name: Export offline bundle
+        run: |
+          refs=("openagent-audit:$VERSION")
+          if [[ "$PRERELEASE" != "true" ]]; then
+            refs+=(openagent-audit:latest)
+          fi
+          bundle="openagent-audit-$VERSION.tar.gz"
+          docker save --output openagent-audit.tar "${refs[@]}"
+          gzip --best openagent-audit.tar
+          mv openagent-audit.tar.gz "$bundle"
+          sha256sum "$bundle" > "$bundle.sha256"
+          ls -lh "$bundle" "$bundle.sha256"
+
+      - name: Upload offline bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: openagent-audit-${{ env.VERSION }}
+          path: |
+            openagent-audit-${{ env.VERSION }}.tar.gz
+            openagent-audit-${{ env.VERSION }}.tar.gz.sha256
+          if-no-files-found: error
+          # Long enough for a rehearsal to be inspected; a real release keeps
+          # the bundle on the GitHub Release instead.
+          retention-days: 14
+
+  release:
+    name: Publish GitHub Release
+    # Only a version tag publishes. Depends on the image job so a release never
+    # announces a version whose bundle failed to build.
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [validate-version, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      # Only what `gh release create` needs.
+      contents: write
+    steps:
+      - name: Download offline bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: openagent-audit-${{ needs.validate-version.outputs.number }}
+          path: bundle
+
+      # This job has no repository checkout, so gh is told which repository to
+      # publish to.
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VERSION_TAG: ${{ github.ref_name }}
+          PRERELEASE: ${{ needs.validate-version.outputs.prerelease }}
+        run: |
+          arguments=("$VERSION_TAG" --verify-tag --generate-notes --title "$VERSION_TAG" bundle/*)
+          if [[ "$PRERELEASE" == "true" ]]; then
+            arguments+=(--prerelease)
+          fi
+          gh release create "${arguments[@]}"

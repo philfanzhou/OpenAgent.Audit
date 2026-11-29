@@ -133,7 +133,9 @@ def main() -> int:
     env = os.environ.copy()
     env.update({
         "PYTHONPATH": str(ROOT / "src"),
-        "AUDIT_DB_URL": (tmp / "audit.db").as_uri().replace("file:///", "sqlite:///"),
+        # Not Path.as_uri().replace(...): on POSIX that yields sqlite:///tmp/...,
+        # which names a path relative to the service's working directory.
+        "AUDIT_DB_URL": f"sqlite:///{tmp / 'audit.db'}",
         "AUDIT_PUBLIC_KEY_PATH": str(tmp / "pub.pem"),
         "AUDIT_GATEWAY_TOKEN": GATEWAY_TOKEN,
         "AUDIT_GATEWAY_REQUIRE_AUTH": "true",
@@ -192,7 +194,7 @@ def main() -> int:
                      for a in span["attributes"]}
             assert attrs["langfuse.session.id"] == "smoke-conv-1"
             assert attrs["langfuse.user.id"] == "usr_smoke_1"
-            assert attrs["langfuse.tag.agent"] == "cs-bot"
+            assert attrs["langfuse.tag.agent"] == "agent:cs-bot"
             assert attrs["http.request.method"] == "POST"  # untouched
         print("[ok] masked OTLP/JSON forwarded to Langfuse, plaintext never left the gateway")
 

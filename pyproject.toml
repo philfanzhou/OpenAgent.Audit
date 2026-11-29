@@ -35,7 +35,9 @@ s3 = ["boto3>=1.34"]
 # JSON-only ingest works without it.
 otlp = ["opentelemetry-proto>=1.24"]
 presidio = ["presidio-analyzer>=2.2"]
-dev = ["pytest>=8", "pytest-cov", "opentelemetry-proto>=1.24", "pyyaml>=6"]
+# asyncio_mode = "auto" under [tool.pytest.ini_options] needs pytest-asyncio;
+# without it declared here the async SSO tests fail on a clean checkout.
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "pytest-cov", "opentelemetry-proto>=1.24", "pyyaml>=6"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

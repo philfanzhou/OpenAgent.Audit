@@ -82,15 +82,22 @@ def _row(i: int, at: datetime | None = None) -> dict:
             "startTime": at.isoformat(), "tags": ["agent:cs-bot"]}
 
 
+# _row() timestamps are fixed at 2026-11-25 10:xx UTC, and an incremental refresh
+# only sees rows at or after the watermark (wall clock minus the ingest lag), so a
+# refresh must not run against the real clock: it would age those rows out of
+# every refresh. Tests that care about the watermark pin their own clock instead.
+_DEFAULT_NOW = datetime(2026, 11, 25, 10, 2, tzinfo=timezone.utc).timestamp()
+
+
 def _store(
     mock: _Langfuse, *, ttl: float = 60.0, max_stale: float = 600.0,
-    full_rebuild: float = 900.0, lag: float = 120.0, now: float | None = None,
+    full_rebuild: float = 900.0, lag: float = 120.0, now: float = _DEFAULT_NOW,
 ) -> LangfuseTraceStore:
     client = httpx.Client(transport=httpx.MockTransport(mock.handler), base_url="https://lf", auth=("pk", "sk"))
     return LangfuseTraceStore(
         "https://lf", "pk", "sk", client=client, cache_ttl=ttl, max_stale=max_stale,
         full_rebuild_seconds=full_rebuild, incremental_lag_seconds=lag,
-        now_wall=(lambda: now) if now is not None else None,
+        now_wall=lambda: now,
     )
 
 
