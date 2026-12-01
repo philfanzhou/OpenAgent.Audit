@@ -14,11 +14,9 @@ from __future__ import annotations
 import json
 
 import pytest
-from fastapi.testclient import TestClient
 
 from openagent_audit.config import Settings, UserEntry
-from openagent_audit.crypto.keys import generate_keypair
-from openagent_audit.services.audit_api import build_container, create_audit_app
+from openagent_audit.services.audit_api import build_container
 from tests.conftest import PASSPHRASE, seed_masked_conversation
 
 ENTITY_PREFIX = "⟦"

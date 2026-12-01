@@ -14,19 +14,17 @@ from __future__ import annotations
 import time
 
 import httpx
-import pytest
 
 from openagent_audit.config import Settings, UserEntry
-from tests.conftest import PASSPHRASE
 from openagent_audit.services.audit_api import build_container
 from openagent_audit.services.auth import (
-    ROLE_ADMIN,
     ROLE_USER,
     IdentityResolver,
     Principal,
     SessionStore,
     _platform_username,
 )
+from tests.conftest import PASSPHRASE
 
 
 class TestPlatformIdentity:
@@ -164,12 +162,6 @@ class TestLocalTestAccount:
 
 
 class TestTestAccountOverHttp:
-    @pytest.fixture()
-    def client(self, api_client, settings):
-        # enable the test account for this deployment profile
-        container = api_client.app
-        return api_client
-
     def _enable_test_account(self, container):
         container.identities._settings = type(container.settings)(
             **{

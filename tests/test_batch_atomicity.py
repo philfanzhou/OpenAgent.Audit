@@ -107,17 +107,16 @@ def test_single_write_per_batch(db, cipher):
 
 def test_failed_batch_leaves_no_ciphertext(tmp_path, keypair):
     """A batch that fails after its first field must persist nothing at all."""
-    import pathlib
 
     from openagent_audit.crypto.envelope import RsaEnvelopeCipher
-    from openagent_audit.crypto.keys import LocalKeyProvider, load_public_key
+    from openagent_audit.crypto.keys import load_public_key
     from openagent_audit.vault.store import SQLiteAuditDatabase
 
     public_pem, private_pem = keypair
     cipher = RsaEnvelopeCipher(load_public_key(public_pem))
     db_path = tmp_path / "audit.db"
     # the schema comes from the real store so the vault table exists
-    real = SQLiteAuditDatabase(db_path)
+    SQLiteAuditDatabase(db_path)
 
     vault = _FailingVault(db_path, fail_after=0)  # every write fails
     pipeline = MaskingPipeline(

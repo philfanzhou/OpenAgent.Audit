@@ -3,11 +3,6 @@ LangfuseTraceSink, audit-api web reveal for media."""
 
 from __future__ import annotations
 
-import base64
-import os
-import pathlib
-
-import pytest
 from fastapi.testclient import TestClient
 
 from openagent_audit.media.objectstore import LocalObjectStore
@@ -59,7 +54,6 @@ def test_decrypt_media_tamper_rejected(cipher, tmp_path):
 
 
 def test_decrypt_app_builds_from_env(cipher, tmp_path, monkeypatch):
-    public_pem, private_pem = None, None
     key_dir = tmp_path / "keys"
     key_dir.mkdir()
     from openagent_audit.crypto.keys import generate_keypair

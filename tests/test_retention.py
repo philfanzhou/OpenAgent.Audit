@@ -4,13 +4,9 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-import httpx
-import pytest
-
 from openagent_audit.media.objectstore import LocalObjectStore
 from openagent_audit.services.retention import RetentionJob
 from openagent_audit.tracing.trace_store import LocalTraceStore
-from openagent_audit.vault.store import FrozenClock
 
 NOW = datetime(2026, 10, 20, tzinfo=timezone.utc)
 

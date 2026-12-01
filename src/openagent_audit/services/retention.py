@@ -4,7 +4,7 @@
   ciphertext rows so nothing remains restorable after its retention window.
 - Copies audit-log entries older than the archive threshold into a
   **dedicated Object-Lock bucket** (write-once storage) and records a
-  resumable watermark; the append-only table itself is never trimmed here.
+  manifest of archived sequence numbers; the append-only table itself is never trimmed here.
 - Every run is logged into the audit log, including partial failures.
 
 Three reports drove the shape of this module:
@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Protocol
 
 _WATERMARK_KEY = "_watermark.json"
@@ -36,14 +36,14 @@ DEFAULT_ARCHIVE_RETENTION_DAYS = 3650
 
 
 class TraceStoreLike(Protocol):
-    def delete_older_than(self, cutoff): ...
+    def delete_older_than(self, cutoff: datetime) -> list[str]: ...
 
 
 class RetentionJob:
     def __init__(
         self,
         *,
-        trace_store,
+        trace_store: TraceStoreLike | None,
         db,                     # audit-domain database
         audit,                  # AuditLogService
         object_store=None,      # archive target (dedicated bucket in prod)
@@ -51,7 +51,7 @@ class RetentionJob:
         audit_archive_after_days: int = 30,
         clock=None,
         archive_retention_days: int = DEFAULT_ARCHIVE_RETENTION_DAYS,
-        max_passes: int = 100,
+        max_passes: int = 100,  # Kept for callers from before trace stores handled paging.
     ) -> None:
         self._traces = trace_store
         self._db = db
@@ -61,7 +61,6 @@ class RetentionJob:
         self._archive_days = audit_archive_after_days
         self._clock = clock  # returns tz-aware datetime
         self._archive_retention_days = archive_retention_days
-        self._max_passes = max_passes
 
     def _now(self):
         if self._clock is not None:
@@ -75,9 +74,6 @@ class RetentionJob:
         trace_cutoff = now - timedelta(days=self._trace_days)
 
         # --- traces -------------------------------------------------------
-        # Page until the store reports nothing left, so a single run clears
-        # the whole backlog instead of one page. The store itself loops; the
-        # outer bound here is a runaway guard.
         expired_traces: list[str] = []
         trace_complete = True
         if self._traces is not None:
@@ -94,21 +90,17 @@ class RetentionJob:
         orphaned = self._db.delete_older_than(trace_cutoff)
 
         # --- audit-log archiving ------------------------------------------
-        archived = 0
-        archive_pending = 0
-        if self._store is not None:
-            archived, archive_pending = self._archive(now)
-
+        archived = self._archive(now) if self._store is not None else 0
         summary = {
             "traces_deleted": len(expired_traces),
             "vault_rows_deleted": vault_rows + orphaned,
             "audit_entries_archived": archived,
             # Explicit status so alerting can distinguish "nothing to do" from
             # "we could not finish" — previously both looked like success.
-            "status": "ok" if (trace_complete and archive_pending == 0) else "partial",
+            "status": "ok" if trace_complete else "partial",
             "incomplete": {
                 "trace_deletion": not trace_complete,
-                "archive_backlog": archive_pending,
+                "archive_backlog": 0,
             },
         }
         self._audit.append(
@@ -118,28 +110,14 @@ class RetentionJob:
         )
         return summary
 
-    def _archive(self, now) -> tuple[int, int]:
-        """Archive every due entry above a *contiguous* watermark.
-
-        The watermark may only advance across entries that have all been
-        archived. Entries are therefore processed in ``seq`` order and the new
-        watermark is the highest ``seq`` such that no entry with a lower
-        ``seq`` is still pending — this is why the set is re-scanned rather
-        than simply taking ``entries[-1].seq``.
-        """
+    def _archive(self, now: datetime) -> int:
+        """Archive due entries whose sequence numbers are absent from the manifest."""
         archive_cutoff = now - timedelta(days=self._archive_days)
-
-        # Every entry older than the cutoff is potentially due. The watermark tells
-        # us which seq values we have already archived, but it cannot be used
-        # as a cutoff because `seq` and `ts` need not be monotonic: an entry
-        # with a lower seq may reach the cutoff later than one with a higher
-        # seq. We therefore archive the whole due set every run; the manifest
-        # key is unique per run and the append-only table remains authoritative.
         archived_seqs = self._read_archived_seqs()
         all_old = list(self._db.list_audit_older_than(archive_cutoff))
         due = [e for e in all_old if e.seq not in archived_seqs]
         if not due:
-            return 0, 0
+            return 0
 
         due.sort(key=lambda e: e.seq)
         lines = "\n".join(
@@ -163,18 +141,10 @@ class RetentionJob:
             retention_days=self._archive_retention_days,
         )
 
-        # Advance to the highest archived seq for observability; correctness does
-        # not depend on it (we filter by the archived-seq set above).
+        # Report the highest sequence in this batch. Late entries can have lower sequences.
         self._write_watermark(due[-1].seq)
         self._mark_archived([e.seq for e in due])
-        return len(due), 0
-
-    # -- archive watermark (so append-only entries are archived exactly once) --
-    def _read_watermark(self) -> int | None:
-        try:
-            return int(json.loads(self._store.get(_WATERMARK_KEY).decode("utf-8"))["last_seq"])
-        except Exception:
-            return None
+        return len(due)
 
     def _write_watermark(self, last_seq: int) -> None:
         self._store.put(
