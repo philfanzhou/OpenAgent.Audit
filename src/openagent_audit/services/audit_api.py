@@ -91,6 +91,10 @@ _SSO_STATE_COOKIE = "openagent_audit_sso_state"
 # Secret for signing that cookie; generated per deployment.
 _SSO_STATE_SECRET_ENV = "AUDIT_SSO_STATE_SECRET"
 
+# Search-first: unconditional browsing of the session list is allowed only up
+# to this many sessions; beyond it the UI demands a search/filter.
+BROWSE_THRESHOLD = 200
+
 # A masked entity as written into a trace: ⟦TYPE#id|mask⟧
 _ENTITY_RE = re.compile(r"⟦([^⟧]*?)#([0-9a-fA-F]{8,})[|]([^⟧]*)⟧")
 
@@ -101,7 +105,6 @@ _ENTITY_RE = re.compile(r"⟦([^⟧]*?)#([0-9a-fA-F]{8,})[|]([^⟧]*)⟧")
 PAGE_SIZE = 10
 MAX_PAGES = 20
 MAX_VISIBLE = PAGE_SIZE * MAX_PAGES
-BROWSE_THRESHOLD = MAX_VISIBLE
 
 
 # ---------------------------------------------------------------------------
@@ -234,7 +237,7 @@ def search_sessions(
 
     * The demo dataset disappears as soon as a real conversation exists, so a
       seeded environment cannot masquerade as production data.
-    * ``browse_blocked`` becomes True when more than ``MAX_VISIBLE`` sessions
+    * ``browse_blocked`` becomes True when more than ``BROWSE_THRESHOLD`` sessions
       exist and no filter was supplied: the console then asks for a search
       instead of paging through an unbounded list.
 
