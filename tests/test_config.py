@@ -34,6 +34,16 @@ def test_defaults_are_conservative():
     assert s.decrypt_svc_url == ""
 
 
+def test_gateway_defaults_match_direct_settings_and_environment():
+    direct = Settings()
+    from_env = Settings.from_env({})
+    assert direct.gateway_user_attrs[0] == "openagent.username"
+    assert direct.gateway_user_attrs == from_env.gateway_user_attrs
+    assert direct.gateway_session_attrs == from_env.gateway_session_attrs
+    assert direct.gateway_agent_attrs == from_env.gateway_agent_attrs
+    assert direct.gateway_content_prefixes == from_env.gateway_content_prefixes
+
+
 def test_env_overrides():
     s = Settings.from_env({
         "AUDIT_ENV": "production",
