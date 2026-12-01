@@ -61,7 +61,18 @@ def test_audit_log_search(many_audits):
 
 def test_audit_log_page_size_capped(many_audits):
     body = many_audits.get("/v1/audit-log", params={"page_size": 10000, "page": 0}).json()
-    assert body["page_size"] <= 100
+    assert body["page_size"] == 10
+    assert body["page"] == 1
+
+
+def test_small_page_size_reports_only_reachable_audit_pages(many_audits):
+    body = many_audits.get("/v1/audit-log", params={"page_size": 1, "page": 21}).json()
+
+    assert body["total"] > 20
+    assert len(body["entries"]) == 1
+    assert body["page"] == body["total_pages"] == body["max_pages"] == 20
+    assert body["max_visible"] == 20
+    assert body["truncated"] is True
 
 
 @pytest.fixture()
@@ -87,6 +98,11 @@ def test_sessions_paged_and_searched(api_client, many_sessions):
     first = api_client.get("/v1/sessions", params={"page": 1, "page_size": 10}).json()
     assert first["total"] == 30
     assert len(first["sessions"]) == 10
+
+    small = api_client.get("/v1/sessions", params={"page_size": 1}).json()
+    assert small["total_pages"] == small["max_visible"] == 20
+    assert small["truncated"] is True
+    assert small["browse_blocked"] is False
 
     second = api_client.get("/v1/sessions", params={"page": 2, "page_size": 10}).json()
     ids1 = {s["session_id"] for s in first["sessions"]}

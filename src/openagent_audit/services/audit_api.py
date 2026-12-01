@@ -91,10 +91,6 @@ _SSO_STATE_COOKIE = "openagent_audit_sso_state"
 # Secret for signing that cookie; generated per deployment.
 _SSO_STATE_SECRET_ENV = "AUDIT_SSO_STATE_SECRET"
 
-# Search-first: unconditional browsing of the session list is allowed only up
-# to this many sessions; beyond it the UI demands a search/filter.
-BROWSE_THRESHOLD = 200
-
 # A masked entity as written into a trace: ⟦TYPE#id|mask⟧
 _ENTITY_RE = re.compile(r"⟦([^⟧]*?)#([0-9a-fA-F]{8,})[|]([^⟧]*)⟧")
 
@@ -105,6 +101,7 @@ _ENTITY_RE = re.compile(r"⟦([^⟧]*?)#([0-9a-fA-F]{8,})[|]([^⟧]*)⟧")
 PAGE_SIZE = 10
 MAX_PAGES = 20
 MAX_VISIBLE = PAGE_SIZE * MAX_PAGES
+BROWSE_THRESHOLD = MAX_VISIBLE
 
 
 # ---------------------------------------------------------------------------
@@ -318,7 +315,7 @@ def search_sessions(
         filtered_any = True
 
     total = len(sessions)
-    browse_blocked = not filtered_any and total > MAX_VISIBLE
+    browse_blocked = not filtered_any and total > BROWSE_THRESHOLD
     return sessions, total, demo_hidden, browse_blocked
 
 
@@ -447,7 +444,8 @@ def create_audit_app(container: AppContainer) -> FastAPI:
 
     def paging_meta(total: int, page: int, size: int) -> dict:
         """Paging envelope shared by every list endpoint and page."""
-        visible = min(total, MAX_VISIBLE)
+        max_visible = size * MAX_PAGES
+        visible = min(total, max_visible)
         total_pages = max(1, (visible + size - 1) // size)
         return {
             "total": total,
@@ -455,9 +453,9 @@ def create_audit_app(container: AppContainer) -> FastAPI:
             "page_size": size,
             "total_pages": total_pages,
             "max_pages": MAX_PAGES,
-            "max_visible": MAX_VISIBLE,
+            "max_visible": max_visible,
             # True when older rows exist but are out of reach without a search.
-            "truncated": total > MAX_VISIBLE,
+            "truncated": total > max_visible,
         }
 
     def time_range(from_ts: str | None, to_ts: str | None):
@@ -709,7 +707,7 @@ def create_audit_app(container: AppContainer) -> FastAPI:
             "sessions": page_rows,
             **paging_meta(total, page, size),
             "browse_blocked": browse_blocked,
-            "browse_threshold": MAX_VISIBLE,
+            "browse_threshold": BROWSE_THRESHOLD,
             "demo_hidden": demo_hidden,
             "display_zone_label": display_zone_label,
             # True when the store holds more observations than one crawl reads:

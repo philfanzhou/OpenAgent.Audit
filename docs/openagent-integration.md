@@ -415,14 +415,14 @@ OpenAgent 后台/工单系统要嵌审计能力时，直接调 audit-api（同�
 `404` 会话/实体不存在；`422` 解密失败或参数格式错误；
 `429` 管理员登录处于冷却期（响应体含剩余等待时间）。
 
-**分页约定**：`page_size` 固定按 10 处理（传入更大值会被压到 10），`page` 上限 20。
+**分页约定**：默认每页 10 条，支持每页 1 至 10 条，最多可访问 20 页。`max_visible` 等于实际每页条数乘以 20。
 响应包含 `total`、`total_pages`、`max_visible` 与 `truncated`；`truncated=true`
-表示还有更早的数据，必须用筛选条件才能取到。
+表示当前分页范围外还有数据，可增大每页条数或用筛选条件缩小结果集。
 
 **时间约定**：`from_ts`/`to_ts` 按 `AUDIT_DISPLAY_TIMEZONE` 解释（默认东八区）；
 返回的 `ts` 是 UTC，`ts_display` 是本地时间。
 
-audit-web 的页面（服务端渲染，见 `services/templates/`）即这组接口的参考实现，
+audit-web 的 Vue 控制台（见 `frontend/src/views/`）使用这组接口，
 可用 iframe 或改造为内嵌页面接入 OpenAgent 平台。
 
 ## 4. 常见问题
