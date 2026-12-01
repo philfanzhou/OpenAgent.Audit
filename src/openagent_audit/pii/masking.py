@@ -115,7 +115,6 @@ class _Detection:
     start: int
     end: int
     entity_type: str
-    raw: str
     mask: str
 
 
@@ -295,7 +294,6 @@ class MaskingPipeline:
                     start=span.start,
                     end=span.end,
                     entity_type=span.entity_type,
-                    raw=text[span.start : span.end],
                     mask=mask_value(span.entity_type, text[span.start : span.end], self._rules),
                 )
                 for span in self._engine.detect(text)
@@ -306,17 +304,18 @@ class MaskingPipeline:
         records: list[EntityRecord] = []
         last = 0
         for det in detections:
+            value = text[det.start : det.end]
             entity_id = secrets.token_hex(8)  # random, never derived from the value
             ciphertext = ""
             if self._cipher is not None:
-                ciphertext = self._cipher.seal(det.raw.encode("utf-8"), aad=entity_id.encode("ascii"))
+                ciphertext = self._cipher.seal(value.encode("utf-8"), aad=entity_id.encode("ascii"))
             pieces.append(text[last : det.start])
             pieces.append(f"⟦{det.entity_type}#{entity_id}|{det.mask}⟧")
             records.append(
                 EntityRecord(
                     entity_id=entity_id,
                     entity_type=det.entity_type,
-                    value=det.raw,
+                    value=value,
                     mask=det.mask,
                     ciphertext=ciphertext,
                     start=det.start,
