@@ -7,33 +7,18 @@ pytest so the behaviours cannot regress silently.
 
 from __future__ import annotations
 
-import concurrent.futures
-import json
-import pathlib
-import tempfile
-import threading
-
 import pytest
 from fastapi.testclient import TestClient
 
-from openagent_audit.bootstrap import build_cipher, build_db, build_key_provider, build_write_cipher
 from openagent_audit.config import Settings, UserEntry
-from openagent_audit.crypto.envelope import RsaEnvelopeCipher
 from openagent_audit.crypto.keys import (
-    LocalKeyProvider,
     generate_keypair,
-    load_public_key,
 )
-from openagent_audit.gateway.app import GatewayCounters, GatewayDeps, create_gateway_app
 from openagent_audit.pii.engine import RuleBasedEngine
 from openagent_audit.pii.masking import MaskingPipeline, VaultWriter
 from openagent_audit.pii.recognizers import _name_recognizer, _phone_recognizer
-from openagent_audit.services.audit_log_service import AuditLogService
 from openagent_audit.services.audit_api import build_container, create_audit_app
-from openagent_audit.services.retention import RetentionJob
-from openagent_audit.tracing.trace_store import LocalTraceStore, ObservationRecord, TraceRecord
-from openagent_audit.vault.store import SQLiteAuditDatabase
-from tests.conftest import VALID_ID, VALID_PHONE, make_valid_bank_card
+from tests.conftest import VALID_ID
 
 PASSPHRASE = b"scenario-pass"
 PHONE = "13812345678"
@@ -275,7 +260,6 @@ class TestRevealModel:
     def seeded(self, api):
         client, container = api
         import openagent_audit.bootstrap as bootstrap
-        from openagent_audit.pii.masking import MaskingPipeline, VaultWriter
 
         pipeline = MaskingPipeline(
             cipher=bootstrap.build_cipher(container.settings, bootstrap.build_key_provider(container.settings)),

@@ -4,9 +4,7 @@ safety, S3 backend."""
 from __future__ import annotations
 
 import base64
-from pathlib import Path
 
-import httpx
 import pytest
 
 from openagent_audit.media.objectstore import LocalObjectStore, S3ObjectStore

@@ -25,7 +25,6 @@ from openagent_audit.config import (
     DEFAULT_USER_ATTRS,
 )
 from openagent_audit.gateway.otlp import process_otlp_payload
-from openagent_audit.pii.masking import MaskingPipeline, VaultWriter
 from openagent_audit.tracing.trace_store import LocalTraceStore
 
 PHONE = "13812345678"

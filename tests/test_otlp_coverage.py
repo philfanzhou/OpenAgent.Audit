@@ -14,7 +14,6 @@ import json
 import pytest
 
 from openagent_audit.gateway.otlp import process_otlp_payload
-from openagent_audit.pii.masking import MaskingPipeline, VaultWriter
 
 PHONE = "13812345678"
 PHONE2 = "13900001111"

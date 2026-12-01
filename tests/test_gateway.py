@@ -8,9 +8,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from openagent_audit.config import Settings, UserEntry
-from openagent_audit.gateway.app import GatewayCounters, GatewayDeps, create_gateway_app
+from openagent_audit.gateway.app import GatewayDeps, create_gateway_app
 from openagent_audit.pii.masking import MaskingPipeline, VaultWriter
-from openagent_audit.services.audit_api import build_container
 
 PASSPHRASE = b"unit-test-passphrase"
 
