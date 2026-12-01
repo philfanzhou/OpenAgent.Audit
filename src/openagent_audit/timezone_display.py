@@ -87,5 +87,10 @@ def zone_label(tz: tzinfo) -> str:
     total_minutes = int(offset.total_seconds() // 60)
     sign = "+" if total_minutes >= 0 else "-"
     hours, minutes = divmod(abs(total_minutes), 60)
-    name = now.tzname() or ""
-    return f"{name}+{hours:02d}:{minutes:02d}" if name else f"UTC{sign}{hours:02d}:{minutes:02d}"
+    name = now.tzname() or "UTC"
+    offset_label = f"{sign}{hours:02d}:{minutes:02d}"
+    if name.endswith(offset_label):
+        return name
+    if _OFFSET_RE.fullmatch(name):
+        return f"UTC{offset_label}"
+    return f"{name}{offset_label}"
