@@ -548,3 +548,9 @@ curl -fsS -o /dev/null -w 'public=%{http_code}\n' https://agent.monolithicpower.
 docker network inspect openagent --format '{{range .Containers}}{{.Name}} {{end}}'
 docker network inspect openagent-audit --format '{{range .Containers}}{{.Name}} {{end}}'
 ```
+### OTLP 补传与已有数据库
+
+部署此版本前，由审计库所有者在已有数据库应用 `deploy/10_audit_schema.sql` 中
+`otlp_entity_replay` 的建表、索引和该表的授权语句。新装环境由初始化脚本执行。
+随机实体编号与首次写入的密文一起提交；同一 trace 和 span 补传时，网关沿用首次编号。
+映射随对应密文级联删除。升级前已投递且未建立映射的数据从升级后的首次投递开始去重。

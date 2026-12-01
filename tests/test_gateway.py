@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import copy
 import json
+import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
@@ -92,6 +94,46 @@ def build_test_deps(settings: Settings, forwarder) -> GatewayDeps:
         cipher=build_write_cipher(settings), vault_writer=VaultWriter(db)
     )
     return GatewayDeps(settings=settings, pipeline=pipeline, forwarder=forwarder)
+
+
+@pytest.mark.parametrize("lost_ack", [False, True])
+def test_retry_after_restart_reuses_original_entities_and_accepts_new_span(gateway, lost_ack):
+    observed = {}
+    seen = []
+    def receive(data):
+        for span in json.loads(data)["resourceSpans"][0]["scopeSpans"][0]["spans"]:
+            key = (span["traceId"], span["spanId"])
+            if key in observed:
+                assert observed[key] == span
+            observed[key] = span
+            seen.append(key)
+
+    def interrupted(data):
+        if lost_ack:
+            receive(data)
+        raise OSError("no acknowledgement")
+
+    gateway["deps"].forwarder = interrupted
+    headers = {"Authorization": "Bearer gw-secret"}
+    payload = _otlp_payload()
+    assert gateway["client"].post("/v1/traces", json=payload, headers=headers).status_code == 502
+    def rows():
+        with sqlite3.connect(gateway["db_path"]) as db:
+            return set(db.execute("SELECT entity_id, ciphertext, trace_id FROM entity_ciphertext"))
+    original = rows()
+    assert len(original) == 3
+    restarted = TestClient(create_gateway_app(build_test_deps(gateway["settings"], receive)))
+    assert restarted.post("/v1/traces", json=payload, headers=headers).status_code == 200
+    assert rows() == original
+    spans = payload["resourceSpans"][0]["scopeSpans"][0]["spans"]
+    spans.insert(0, {**copy.deepcopy(spans[0]), "traceId": "b" * 32, "spanId": "2" * 16})
+    assert restarted.post("/v1/traces", json=payload, headers=headers).status_code == 200
+    assert len(observed) == 2
+    assert len(rows() - original) == 3
+    for entity_id, _, trace_id in rows():
+        matching = [json.dumps(span) for (trace, _), span in observed.items() if trace == trace_id]
+        assert len(matching) == 1 and entity_id in matching[0]
+    assert seen.count(("a" * 32, "1" * 16)) == (3 if lost_ack else 2)
 
 
 def test_ingest_requires_bearer_token(gateway):

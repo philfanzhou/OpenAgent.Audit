@@ -51,7 +51,7 @@ class PostgresAuditDatabase:
         while silently dropping every write, so a missing schema is treated as
         a startup error with an actionable message.
         """
-        required = ("entity_ciphertext", "audit_log", "restore_request")
+        required = ("entity_ciphertext", "audit_log", "restore_request", "otlp_entity_replay")
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
@@ -77,8 +77,25 @@ class PostgresAuditDatabase:
         self._verify_schema()
 
     # -- ciphertext vault ---------------------------------------------------
-    def insert_entities(self, rows: Sequence[Mapping[str, object]]) -> None:
+    def insert_entities(self, rows: Sequence[Mapping[str, object]]) -> dict[str, str]:
+        replayed = {}
         with self._connect() as conn:
+            fresh = []
+            # Acquire unique replay keys in a consistent order across overlapping exports.
+            for row in sorted(rows, key=lambda r: r.get("replay_key") or ""):
+                key = row.get("replay_key")
+                if key:
+                    inserted = conn.execute(
+                        "INSERT INTO otlp_entity_replay (replay_key, entity_id) VALUES (%s, %s) "
+                        "ON CONFLICT (replay_key) DO NOTHING", (key, row["entity_id"]),
+                    )
+                    if not inserted.rowcount:
+                        existing = conn.execute(
+                            "SELECT entity_id FROM otlp_entity_replay WHERE replay_key = %s", (key,)
+                        ).fetchone()
+                        replayed[row["entity_id"]] = existing[0]
+                        continue
+                fresh.append(row)
             with conn.cursor() as cur:
                 cur.executemany(
                     "INSERT INTO entity_ciphertext "
@@ -92,9 +109,10 @@ class PostgresAuditDatabase:
                             "trace_id": r.get("trace_id"),
                             "session_id": r.get("session_id"),
                         }
-                        for r in rows
+                        for r in fresh
                     ],
                 )
+        return replayed
 
     def get_entity(self, entity_id: str) -> EntityCiphertextRow | None:
         with self._connect() as conn:

@@ -46,17 +46,19 @@ class SQLiteAuditDatabase:
         if self._memory:
             self._mem_conn = sqlite3.connect(self._path, timeout=30, check_same_thread=False)
             self._mem_conn.row_factory = sqlite3.Row
+            self._mem_conn.execute("PRAGMA foreign_keys = ON")
         self.init_schema()
 
     # -- plumbing ----------------------------------------------------------
     @contextmanager
     def _connect(self):
         if self._mem_conn is not None:
-            yield self._mem_conn
-            self._mem_conn.commit()
+            with self._mem_conn:
+                yield self._mem_conn
             return
         conn = sqlite3.connect(self._path, timeout=30)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
         try:
             yield conn
             conn.commit()
@@ -78,6 +80,13 @@ class SQLiteAuditDatabase:
                 CREATE INDEX IF NOT EXISTS ix_entity_session ON entity_ciphertext(session_id);
                 CREATE INDEX IF NOT EXISTS ix_entity_trace ON entity_ciphertext(trace_id);
                 CREATE INDEX IF NOT EXISTS ix_entity_created ON entity_ciphertext(created_at);
+
+                CREATE TABLE IF NOT EXISTS otlp_entity_replay (
+                    replay_key TEXT PRIMARY KEY,
+                    entity_id TEXT NOT NULL REFERENCES entity_ciphertext(entity_id)
+                        ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
+                );
+                CREATE INDEX IF NOT EXISTS ix_otlp_replay_entity ON otlp_entity_replay(entity_id);
 
                 CREATE TABLE IF NOT EXISTS audit_log (
                     seq         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -111,9 +120,26 @@ class SQLiteAuditDatabase:
             )
 
     # -- ciphertext vault ---------------------------------------------------
-    def insert_entities(self, rows: Sequence[Mapping[str, object]]) -> None:
+    def insert_entities(self, rows: Sequence[Mapping[str, object]]) -> dict[str, str]:
         now = _iso(self._now())
+        replayed = {}
         with self._lock, self._connect() as conn:
+            fresh = []
+            # Acquire unique replay keys in a consistent order across overlapping exports.
+            for row in sorted(rows, key=lambda r: r.get("replay_key") or ""):
+                key = row.get("replay_key")
+                if key:
+                    inserted = conn.execute(
+                        "INSERT INTO otlp_entity_replay (replay_key, entity_id) VALUES (?, ?) "
+                        "ON CONFLICT (replay_key) DO NOTHING", (key, row["entity_id"]),
+                    )
+                    if not inserted.rowcount:
+                        existing = conn.execute(
+                            "SELECT entity_id FROM otlp_entity_replay WHERE replay_key = ?", (key,)
+                        ).fetchone()
+                        replayed[row["entity_id"]] = existing[0]
+                        continue
+                fresh.append(row)
             conn.executemany(
                 "INSERT INTO entity_ciphertext "
                 "(entity_id, entity_type, ciphertext, trace_id, session_id, created_at) "
@@ -127,9 +153,10 @@ class SQLiteAuditDatabase:
                         "session_id": r.get("session_id"),
                         "created_at": now,
                     }
-                    for r in rows
+                    for r in fresh
                 ],
             )
+        return replayed
 
     def get_entity(self, entity_id: str) -> EntityCiphertextRow | None:
         with self._connect() as conn:
