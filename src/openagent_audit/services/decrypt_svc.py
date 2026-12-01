@@ -31,7 +31,6 @@ from pydantic import BaseModel, Field
 from openagent_audit.bootstrap import (
     build_cipher,
     build_db,
-    build_key_provider,
     build_loki,
     build_object_store,
 )
@@ -39,7 +38,7 @@ from openagent_audit.config import Settings
 
 
 class CipherLike(Protocol):
-    def open(self, ciphertext: str, *, aad: bytes) -> bytes: ...
+    def open(self, ciphertext: str, /, *, aad: bytes) -> bytes: ...
 
 
 class DecryptEntityBody(BaseModel):
@@ -57,7 +56,7 @@ class DecryptMediaBody(BaseModel):
 
 
 class DecryptServiceDeps:
-    def __init__(self, *, cipher, db, service_token: str, object_store=None, audit=None) -> None:
+    def __init__(self, *, cipher: CipherLike, db, service_token: str, object_store=None, audit=None) -> None:
         self.cipher = cipher
         self.db = db
         self.service_token = service_token
@@ -68,14 +67,13 @@ class DecryptServiceDeps:
 def build_deps(settings: Settings) -> DecryptServiceDeps:
     from openagent_audit.services.audit_log_service import AuditLogService
 
+    cipher = build_cipher(settings)
     db = build_db(settings)
-    key_provider = build_key_provider(settings)
-    cipher = build_cipher(settings, key_provider)
     return DecryptServiceDeps(
         cipher=cipher,
         db=db,
         service_token=settings.service_token,
-        object_store=build_object_store(settings),
+        object_store=None if settings.object_store == "none" else build_object_store(settings),
         audit=AuditLogService(db, build_loki(settings)),
     )
 

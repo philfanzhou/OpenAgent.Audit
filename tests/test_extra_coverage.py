@@ -3,19 +3,13 @@ LangfuseTraceSink, audit-api web reveal for media."""
 
 from __future__ import annotations
 
-import base64
-import os
-import pathlib
-
-import pytest
 from fastapi.testclient import TestClient
 
 from openagent_audit.media.objectstore import LocalObjectStore
 from openagent_audit.media.service import MediaService
+from openagent_audit.services import decrypt_app
 from openagent_audit.services.audit_log_service import AuditLogService
-from openagent_audit.services.decrypt_app import _build_app
 from openagent_audit.services.decrypt_svc import DecryptServiceDeps, create_decrypt_app
-from openagent_audit.vault.models import RestoreRequest, RestoreStatus
 
 
 def _media_world(cipher, tmp_path):
@@ -46,20 +40,19 @@ def test_decrypt_media_tamper_rejected(cipher, tmp_path):
     ref = media.encrypt_and_upload(b"photo", "image/png")
     # tamper with the stored ciphertext
     (tmp_path / "objects" / ref.key).write_bytes(b"corrupted")
-    req = RestoreRequest(id="req-media002", object_type="media", object_id=ref.key,
-                         reason="核查", requested_by="bob", status=RestoreStatus.APPROVED,
-                         approver="carol")
-    db.insert_restore_request(req)
     r = client.post(
         "/v1/decrypt-media",
         headers={"Authorization": "Bearer st"},
-        json={"key": ref.key, "request_id": req.id, "requested_by": "bob"},
+        json={"object_key": ref.key, "actor": "bob"},
     )
     assert r.status_code == 422
+    failure = list(db.iter_audit())[-1]
+    assert failure.action == "DECRYPT_FAILED"
+    assert failure.object_id == ref.key
+    assert failure.detail["reason"] == "tampered_or_wrong_key"
 
 
 def test_decrypt_app_builds_from_env(cipher, tmp_path, monkeypatch):
-    public_pem, private_pem = None, None
     key_dir = tmp_path / "keys"
     key_dir.mkdir()
     from openagent_audit.crypto.keys import generate_keypair
@@ -74,8 +67,7 @@ def test_decrypt_app_builds_from_env(cipher, tmp_path, monkeypatch):
     monkeypatch.setenv("AUDIT_PRIVATE_KEY_PASSPHRASE", "")
     monkeypatch.setenv("AUDIT_PUBLIC_KEY_PATH", str(key_dir / "audit_public_key.pem"))
     monkeypatch.setenv("AUDIT_OBJECT_STORE", "none")
-    app = _build_app()
-    client = TestClient(app)
+    client = TestClient(decrypt_app.app)
     assert client.get("/healthz").json()["service"] == "decrypt-svc"
 
 
