@@ -11,7 +11,7 @@ import json
 import sqlite3
 import threading
 from collections.abc import Iterable, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -36,32 +36,28 @@ class SQLiteAuditDatabase:
     """Single-file implementation of the three audit-domain tables."""
 
     def __init__(self, path: str | Path, *, now=None) -> None:
-        self._memory = str(path) == ":memory:"
-        if not self._memory:
-            Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self._path = ":memory:" if self._memory else str(path)
+        self._path = str(path)
         self._now = now or _utcnow
         self._lock = threading.RLock()
         self._mem_conn: sqlite3.Connection | None = None
-        if self._memory:
+        if self._path == ":memory:":
             self._mem_conn = sqlite3.connect(self._path, timeout=30, check_same_thread=False)
             self._mem_conn.row_factory = sqlite3.Row
+        else:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.init_schema()
 
     # -- plumbing ----------------------------------------------------------
     @contextmanager
     def _connect(self):
         if self._mem_conn is not None:
-            yield self._mem_conn
-            self._mem_conn.commit()
+            # All callers share this connection, including readers.
+            with self._lock, self._mem_conn:
+                yield self._mem_conn
             return
-        conn = sqlite3.connect(self._path, timeout=30)
-        conn.row_factory = sqlite3.Row
-        try:
+        with closing(sqlite3.connect(self._path, timeout=30)) as conn, conn:
+            conn.row_factory = sqlite3.Row
             yield conn
-            conn.commit()
-        finally:
-            conn.close()
 
     def init_schema(self) -> None:
         with self._lock, self._connect() as conn:
