@@ -27,8 +27,9 @@ def build_key_provider(settings: Settings) -> KeyProvider:
             raise RuntimeError("boto3 is not installed; pip install 'openagent-audit[s3]'") from exc
         kms = boto3.client("kms", region_name=settings.aws_region or None)
         return KmsKeyProvider(kms, settings.kms_key_id)
-    return LocalKeyProvider.from_file(
+    return LocalKeyProvider.from_files(
         settings.local_private_key_path,
+        settings.retired_private_key_paths,
         settings.local_private_key_passphrase or None,
     )
 
