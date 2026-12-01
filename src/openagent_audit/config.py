@@ -218,22 +218,11 @@ class Settings:
     gateway_max_body_bytes: int = 16 * 1024 * 1024
     gateway_max_spans: int = 5000
     # Mask string span attributes whose key starts with any of these prefixes.
-    gateway_content_prefixes: tuple[str, ...] = (
-        "gen_ai.", "langfuse.observation", "llm.", "prompt", "completion",
-        "content", "message", "input", "output",
-    )
+    gateway_content_prefixes: tuple[str, ...] = DEFAULT_CONTENT_PREFIXES
     # Candidate span-attribute keys to map identifiers from (first hit wins).
-    gateway_session_attrs: tuple[str, ...] = (
-        "langfuse.session.id", "session.id", "conversation.id",
-        "openagent.conversation_id", "conversation_id",
-    )
-    gateway_user_attrs: tuple[str, ...] = (
-        "langfuse.user.id", "user.id", "enduser.id",
-        "openagent.user_id", "user_id",
-    )
-    gateway_agent_attrs: tuple[str, ...] = (
-        "agent.id", "openagent.agent_id", "agent_id", "gen_ai.agent",
-    )
+    gateway_session_attrs: tuple[str, ...] = DEFAULT_SESSION_ATTRS
+    gateway_user_attrs: tuple[str, ...] = DEFAULT_USER_ATTRS
+    gateway_agent_attrs: tuple[str, ...] = DEFAULT_AGENT_ATTRS
 
     # Which agent processes export through this process (used by tooling).
     masking_prefixes: tuple[str, ...] = field(
