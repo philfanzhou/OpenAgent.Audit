@@ -135,6 +135,7 @@ class TraceStore(Protocol):
         with_observations: bool = False,
         max_detail_fetches: int = 50,
     ) -> list[TraceRecord]: ...
+    def expired_trace_ids(self, cutoff: datetime) -> list[str]: ...
     def delete_trace(self, trace_id: str) -> None: ...
     def delete_older_than(self, cutoff: datetime) -> list[str]: ...
     def list_sessions(self) -> list[dict]: ...
@@ -184,6 +185,9 @@ class LocalTraceStore:
     def delete_trace(self, trace_id: str) -> None:
         with self._lock:
             self._traces.pop(trace_id, None)
+
+    def expired_trace_ids(self, cutoff: datetime) -> list[str]:
+        return [trace.trace_id for trace in self.list_traces(to_ts=cutoff)]
 
     def delete_older_than(self, cutoff: datetime) -> list[str]:
         with self._lock:
@@ -818,40 +822,19 @@ class LangfuseTraceStore:
 
     def delete_trace(self, trace_id: str) -> None:
         resp = self._client.delete(f"/api/public/traces/{trace_id}")
-        resp.raise_for_status()
+        if resp.status_code != 404:
+            resp.raise_for_status()
+
+    def expired_trace_ids(self, cutoff: datetime) -> list[str]:
+        observations = self._v2_fetch_observations(
+            to_ts=cutoff, fields="core,basic", page_size=100,
+        )
+        return [str(row["id"]) for row in self._observations_to_trace_dicts(observations)
+                if row.get("id")]
 
     def delete_older_than(self, cutoff: datetime) -> list[str]:
-        """Delete every trace whose earliest observation started before
-        *cutoff*, paging until exhausted.
-
-        Deleting while iterating by cursor is unsafe because the result set
-        shifts as rows disappear; this re-queries from the start after each
-        batch instead, and stops when a full crawl returns no traces. A trace
-        whose deletion fails is skipped (and retried on the next sweep) so
-        one bad trace cannot abort retention.
-        """
-        deleted: list[str] = []
-        seen_failing: set[str] = set()
-        while True:
-            observations = self._v2_fetch_observations(
-                to_ts=cutoff, fields="core,basic", page_size=100,
-            )
-            rows = self._observations_to_trace_dicts(observations)
-            if not rows:
-                break
-            progressed = False
-            for row in rows:
-                trace_id = str(row.get("id") or "")
-                if not trace_id or trace_id in seen_failing:
-                    continue
-                try:
-                    self.delete_trace(trace_id)
-                except Exception:
-                    seen_failing.add(trace_id)
-                    continue
-                deleted.append(trace_id)
-                progressed = True
-            if not progressed:
-                break
+        deleted = []
+        for trace_id in self.expired_trace_ids(cutoff):
+            self.delete_trace(trace_id)
+            deleted.append(trace_id)
         return deleted
-

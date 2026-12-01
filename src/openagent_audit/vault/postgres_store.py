@@ -121,6 +121,18 @@ class PostgresAuditDatabase:
             )
             return cur.rowcount
 
+    def expired_entity_ids(self, cutoff: datetime) -> list[str]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT entity_id FROM entity_ciphertext WHERE created_at < %s", (cutoff,))
+            return [row[0] for row in rows]
+
+    def delete_expired_entity(self, entity_id: str, cutoff: datetime) -> int:
+        with self._connect() as conn:
+            return conn.execute(
+                "DELETE FROM entity_ciphertext WHERE entity_id = %s AND created_at < %s",
+                (entity_id, cutoff),
+            ).rowcount
+
     def delete_older_than(self, cutoff: datetime) -> int:
         with self._connect() as conn:
             cur = conn.execute(
