@@ -42,10 +42,11 @@ class RevealResult:
 class RevealService:
     """Decrypts single entities on behalf of an authenticated administrator."""
 
-    def __init__(self, *, decrypt, vault, audit) -> None:
+    def __init__(self, *, decrypt, vault, audit, media_bucket: str = "agent-media") -> None:
         self._decrypt = decrypt
         self._vault = vault
         self._audit = audit
+        self._media_bucket = media_bucket
 
     def reveal_entity(
         self,
@@ -156,10 +157,17 @@ class RevealService:
         key (AAD = object key), so this goes through the same decrypt service
         that entity reveals use — and that service records
         ``MEDIA_DECRYPT_PERFORMED`` before returning the bytes.
+
+        *object_key* may be the bare object key (``agent-media/2026/…``) or
+        the full reference URL the marker carries (``s3://agent-media/…``);
+        the console sends the latter verbatim.
         """
         from openagent_audit.media.objectstore import validate_key
 
-        if not isinstance(object_key, str) or not object_key.startswith(self.MEDIA_KEY_PREFIX):
+        if not isinstance(object_key, str):
+            raise RevealError("invalid_key", "附件对象键无效。", 400)
+        object_key = self._normalise_media_key(object_key)
+        if not object_key.startswith(self.MEDIA_KEY_PREFIX):
             raise RevealError("invalid_key", "附件对象键无效。", 400)
         try:
             validate_key(object_key)
@@ -182,6 +190,17 @@ class RevealService:
             raise RevealError(
                 "decrypt_failed", "附件解密失败（密文损坏或密钥不匹配）。", 422
             ) from exc
+
+    def _normalise_media_key(self, key: str) -> str:
+        """Accept the marker's full ``s3://<bucket>/<key>`` reference form.
+
+        The console passes the URL from the ⟦MEDIA#…⟧ marker verbatim; the
+        vault only ever knows the bare object key.
+        """
+        prefix = f"s3://{self._media_bucket}/"
+        if key.startswith(prefix):
+            return key[len(prefix):]
+        return key
 
     # -- helpers ------------------------------------------------------------
 

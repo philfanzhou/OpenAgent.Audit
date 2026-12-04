@@ -425,8 +425,10 @@ class TestAttachmentEndToEnd:
         marker = next(
             line for line in (observation.get("input") or "").splitlines() if "⟦MEDIA#" in line
         )
-        key = marker.split("s3://agent-media/")[1].split("|")[0]
-        media = console.get("/v1/media", params={"key": key, "mime": "image/png"})
+        # 与前端一致：直接把完整 s3:// 引用作为 key 传入。
+        media = console.get(
+            "/v1/media", params={"key": marker.split("⟦MEDIA#")[1].split("|")[0], "mime": "image/png"}
+        )
 
         assert media.status_code == 200, media.text
         assert media.content == PNG
@@ -480,6 +482,17 @@ class TestMediaEndpoint:
                 "/v1/media", params={"key": bad, "mime": "image/png"}
             )
             assert resp.status_code in (400, 422), bad
+
+    def test_full_s3_reference_url_is_accepted(self, media_console):
+        """The console sends the marker's ``s3://agent-media/…`` URL verbatim
+        as the key; without normalisation every attachment click 400s."""
+        media_console["as_admin"]()
+        resp = media_console["client"].get(
+            "/v1/media",
+            params={"key": media_console["ref"].url, "mime": "image/png"},
+        )
+        assert resp.status_code == 200
+        assert resp.content == PNG
 
     def test_unknown_object_is_404(self, media_console):
         media_console["as_admin"]()

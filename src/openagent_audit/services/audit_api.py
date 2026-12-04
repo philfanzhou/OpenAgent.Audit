@@ -148,7 +148,9 @@ def build_container(settings: Settings) -> AppContainer:
             audit=audit,
         )
 
-    reveal = RevealService(decrypt=decrypt, vault=db, audit=audit)
+    reveal = RevealService(
+        decrypt=decrypt, vault=db, audit=audit, media_bucket=settings.media_bucket
+    )
 
     if settings.trace_store == "langfuse":
         trace_store = LangfuseTraceStore(
