@@ -67,6 +67,22 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, password })
     }),
+  // 访问令牌登录（AUDIT_USERS 配置的静态令牌；真实用户身份，可登录管理员）。
+  loginToken: async (token) => {
+    const resp = await fetch('/ui/login', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ token }).toString()
+    })
+    if (resp.status === 401) {
+      throw new ApiError(401, '访问令牌无效。')
+    }
+    if (!resp.ok) {
+      throw new ApiError(resp.status, `登录失败（${resp.status}）`)
+    }
+    return request('/v1/me')
+  },
   adminLogin: (username, password) =>
     request('/v1/admin/login', {
       method: 'POST',

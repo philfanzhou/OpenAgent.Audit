@@ -12,6 +12,7 @@ const ssoEnabled = ref(false)
 const openPanels = ref([])
 const username = ref('')
 const password = ref('')
+const accessToken = ref('')
 const loading = ref(false)
 
 onMounted(async () => {
@@ -38,6 +39,24 @@ async function testLogin() {
     router.push(route.query.redirect || '/sessions')
   } catch (err) {
     ElMessage.error(err.message)
+  } finally {
+    loading.value = false
+  }
+}
+
+async function tokenLogin() {
+  if (!accessToken.value.trim()) {
+    ElMessage.warning('请输入访问令牌')
+    return
+  }
+  loading.value = true
+  try {
+    const me = await api.loginToken(accessToken.value.trim())
+    setPrincipal(me)
+    ElMessage.success(`登录成功：${me.username}`)
+    router.push(route.query.redirect || '/sessions')
+  } catch (err) {
+    ElMessage.error(err.message || '登录失败')
   } finally {
     loading.value = false
   }
@@ -82,6 +101,22 @@ async function testLogin() {
             </el-text>
             <el-button class="w-100 mt-2" type="primary" :loading="loading" native-type="submit">
               用测试账号登录
+            </el-button>
+          </el-form>
+        </el-collapse-item>
+        <el-collapse-item name="token">
+          <template #title>
+            <span class="test-title">用访问令牌登录（本地/内网部署）</span>
+          </template>
+          <el-form label-position="top" @submit.prevent="tokenLogin">
+            <el-form-item label="访问令牌">
+              <el-input v-model="accessToken" placeholder="AUDIT_USERS 配置的令牌" clearable />
+            </el-form-item>
+            <el-text size="small" type="info" class="test-note">
+              平台普通用户的真实身份，<strong>可以</strong>登录管理员（密码见部署配置）。
+            </el-text>
+            <el-button class="w-100 mt-2" type="primary" plain :loading="loading" native-type="submit">
+              用访问令牌登录
             </el-button>
           </el-form>
         </el-collapse-item>
