@@ -30,7 +30,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from openagent_audit.bootstrap import build_db, build_write_cipher
+from openagent_audit.bootstrap import build_db, build_object_store, build_write_cipher
 from openagent_audit.config import Settings
 from openagent_audit.gateway.otlp import (
     GatewayPayloadError,
@@ -121,6 +121,9 @@ class GatewayDeps:
     forwarder: object                 # callable(payload_json: bytes) -> None
     counters: GatewayCounters = field(default_factory=GatewayCounters)
     drop_monitor: DropMonitor = field(default_factory=DropMonitor)
+    # Seals attachment bytes into the media object store (public key only,
+    # same sealing key as the PII vault; the gateway can never open them).
+    media: object | None = None
 
 
 def build_gateway_deps(settings: Settings | None = None) -> GatewayDeps:
@@ -143,7 +146,14 @@ def build_gateway_deps(settings: Settings | None = None) -> GatewayDeps:
         cipher=build_write_cipher(settings),  # gateway only ever seals
         vault_writer=VaultWriter(db),
     )
-    return GatewayDeps(settings=settings, pipeline=pipeline, forwarder=forwarder)
+    from openagent_audit.media.service import MediaService
+
+    media = MediaService(
+        build_write_cipher(settings),
+        build_object_store(settings),
+        bucket=settings.media_bucket,
+    )
+    return GatewayDeps(settings=settings, pipeline=pipeline, forwarder=forwarder, media=media)
 
 
 def _build_detection_engine(settings: Settings) -> DetectionEngine:
@@ -321,6 +331,7 @@ def create_gateway_app(deps: GatewayDeps | None = None) -> FastAPI:
                 user_attrs=settings.gateway_user_attrs,
                 agent_attrs=settings.gateway_agent_attrs,
                 on_batch_masked=_count_spans(deps),
+                media=deps.media,
             )
         except Exception as exc:
             # fail-closed: masking/vault failure -> drop the batch, never forward

@@ -135,6 +135,54 @@ class RevealService:
         )
         return RevealResult(object_id=entity_id, entity_type=entity_type, plaintext=text)
 
+    # -- media (conversation attachments) ----------------------------------
+
+    # Object keys the console may ask for. The archive store deliberately
+    # lives under a different prefix/bucket, so a reveal can never be aimed at
+    # an audit-log archive object.
+    MEDIA_KEY_PREFIX = "agent-media/"
+
+    def reveal_media(
+        self,
+        object_key: str,
+        *,
+        actor: str,
+        role: str,
+        session_user: str,
+    ) -> bytes:
+        """Decrypt one attachment for an administrator and record the reveal.
+
+        Media objects are sealed by the masking gateway with the audit public
+        key (AAD = object key), so this goes through the same decrypt service
+        that entity reveals use — and that service records
+        ``MEDIA_DECRYPT_PERFORMED`` before returning the bytes.
+        """
+        from openagent_audit.media.objectstore import validate_key
+
+        if not isinstance(object_key, str) or not object_key.startswith(self.MEDIA_KEY_PREFIX):
+            raise RevealError("invalid_key", "附件对象键无效。", 400)
+        try:
+            validate_key(object_key)
+        except ValueError:
+            raise RevealError("invalid_key", "附件对象键无效。", 400) from None
+        if len(object_key) > 512:
+            raise RevealError("invalid_key", "附件对象键无效。", 400)
+
+        try:
+            return self._decrypt.decrypt_media(
+                object_key, actor=actor, session_user=session_user
+            )
+        except KeyError:
+            raise RevealError("not_found", "附件不存在或已被清理。", 404) from None
+        except FileNotFoundError:
+            raise RevealError("not_found", "附件不存在或已被清理。", 404) from None
+        except RevealError:
+            raise
+        except Exception as exc:
+            raise RevealError(
+                "decrypt_failed", "附件解密失败（密文损坏或密钥不匹配）。", 422
+            ) from exc
+
     # -- helpers ------------------------------------------------------------
 
     def _lookup(self, entity_id: str):
