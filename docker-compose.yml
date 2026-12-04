@@ -209,6 +209,14 @@ services:
       AUDIT_GATEWAY_USER_ATTRS: ${AUDIT_GATEWAY_USER_ATTRS:-}
       AUDIT_GATEWAY_AGENT_ATTRS: ${AUDIT_GATEWAY_AGENT_ATTRS:-}
       AUDIT_PII_BACKEND: ${AUDIT_PII_BACKEND:-rules}
+      # Conversation attachments published by the engine are sealed with the
+      # audit public key and stored here; decrypt-svc reads the same bucket,
+      # so the gateway must NOT run on a local object store in production.
+      AUDIT_OBJECT_STORE: ${AUDIT_OBJECT_STORE:-s3}
+      AUDIT_MEDIA_BUCKET: ${AUDIT_MEDIA_BUCKET:-agent-media}
+      AUDIT_S3_ENDPOINT: http://minio:9000
+      AUDIT_S3_ACCESS_KEY: ${MINIO_ROOT_USER}
+      AUDIT_S3_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
       LANGFUSE_HOST: http://langfuse-web:3000
       LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
       LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}

@@ -25,7 +25,10 @@ forwarded.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
+import re
 from collections.abc import Callable, Iterable
 from typing import Any
 
@@ -33,6 +36,18 @@ AttrValue = int | float | bool | str
 JsonDict = dict[str, Any]
 
 _DROP = object()
+
+# Attachments published by the OpenAgent engine on the turn span, one
+# attribute per file: ``openagent.attachment.0``, ``.1``, ... Each value is
+# JSON: {"fileName": ..., "mediaType": ..., "bytes": ..., "dataB64": ...}.
+# The gateway extracts the bytes, seals them into the media object store and
+# REMOVES the attribute, so raw media bytes never reach Langfuse.
+ATTACHMENT_ATTR_PREFIX = "openagent.attachment."
+
+# What the console renders as an attachment chip. Same bracket shape as the
+# PII placeholders (⟦TYPE#id|mask⟧) but a distinct type field so the frontend
+# parser can tell them apart. ``-`` in the url field means metadata-only.
+MEDIA_MARKER_TYPE = "MEDIA"
 
 # OTLP/HTTP binary protobuf media type, and the gRPC framing used when an SDK
 # is configured with protocol=grpc but talks to an HTTP endpoint.
@@ -203,6 +218,135 @@ def _set_attr(span: JsonDict, key: str, value: str) -> None:
             attr["value"] = {"stringValue": value}
             return
     attrs.append({"key": key, "value": {"stringValue": value}})
+
+
+def _attachment_sort_key(key: str) -> tuple[int, str]:
+    """Order openagent.attachment.0, .1, ... numerically (string order would
+    put .10 before .2)."""
+    suffix = key[len(ATTACHMENT_ATTR_PREFIX):]
+    return (0, suffix) if not suffix.isdigit() else (int(suffix), suffix)
+
+
+def extract_span_attachments(span: JsonDict, *, media, protect: Callable[[str], Any]) -> int:
+    """Extract attachment attributes from one span, in place.
+
+    For every ``openagent.attachment.N`` attribute the base64 payload is
+    sealed and uploaded through *media* (:class:`MediaService`), the
+    attribute is removed from the span (media bytes must never be forwarded
+    to Langfuse) and a ``⟦MEDIA#url|name|mime|bytes⟧`` marker is appended to
+    the span's ``langfuse.observation.input`` attribute, where the console's
+    attachment parser finds it. The filename runs through *protect* so PII in
+    a filename is masked exactly like any other user content.
+
+    An attachment without ``dataB64`` (file too large to publish, or the read
+    failed on the engine side) becomes a metadata-only marker with ``-`` as
+    the url: the console shows the file existed, without a view action.
+
+    Raises on anything malformed — the caller treats that as fail-closed and
+    drops the whole batch, never forwarding the raw bytes anywhere.
+
+    Returns the number of attachments processed.
+    """
+    attrs = span.get("attributes")
+    if not isinstance(attrs, list):
+        return 0
+    attachment_attrs = [
+        attr for attr in attrs
+        if isinstance(attr, dict)
+        and isinstance(attr.get("key"), str)
+        and attr["key"].startswith(ATTACHMENT_ATTR_PREFIX)
+    ]
+    if not attachment_attrs:
+        return 0
+    if media is None:
+        raise RuntimeError(
+            "span carries attachment attributes but the gateway has no media "
+            "object store configured; refusing to forward raw media bytes"
+        )
+    attachment_attrs.sort(key=lambda attr: _attachment_sort_key(attr["key"]))
+
+    markers: list[str] = []
+    for attr in attachment_attrs:
+        meta = _parse_attachment_meta(attr)
+        name = str(meta.get("fileName") or "attachment")
+        mime = str(meta.get("mediaType") or "application/octet-stream")
+        data_b64 = meta.get("dataB64")
+        if data_b64 is None:
+            markers.append(f"⟦{MEDIA_MARKER_TYPE}#-|{name}|{mime}|{int(meta.get('bytes') or 0)}⟧")
+            continue
+
+        try:
+            data = base64.b64decode(str(data_b64), validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise GatewayPayloadError(
+                f"attachment attribute {attr['key']} carries invalid base64"
+            ) from exc
+        declared = meta.get("bytes")
+        if isinstance(declared, int) and declared != len(data):
+            raise GatewayPayloadError(
+                f"attachment {name!r} declares {declared} bytes but the payload "
+                f"holds {len(data)}"
+            )
+
+        masked_name = _mask_display_name(name, protect)
+        safe_mime = str(mime).replace("⟦", "").replace("⟧", "").replace("|", "")
+        ref = media.encrypt_and_upload(data, safe_mime)
+        markers.append(
+            f"⟦{MEDIA_MARKER_TYPE}#{ref.url}|{masked_name}|{safe_mime}|{len(data)}⟧"
+        )
+
+    # Strip the attachment attributes from the REAL attribute list (a filter
+    # over a copy would leave the base64 in place — media bytes must never be
+    # forwarded) now that every payload is either stored or has failed the
+    # batch.
+    doomed_ids = {id(attr) for attr in attachment_attrs}
+    span["attributes"] = [attr for attr in attrs if id(attr) not in doomed_ids]
+
+    existing = _first_attr(span, ("langfuse.observation.input",))
+    line = "\n".join(markers)
+    new_input = f"{existing}\n{line}" if existing else line
+    _set_attr(span, "langfuse.observation.input", new_input)
+    return len(markers)
+
+
+def _parse_attachment_meta(attr: JsonDict) -> JsonDict:
+    value = _attr_value(attr)
+    if not isinstance(value, str) or not value:
+        raise GatewayPayloadError(
+            f"attachment attribute {attr.get('key')!r} has no string value"
+        )
+    try:
+        meta = json.loads(value)
+    except ValueError as exc:
+        raise GatewayPayloadError(
+            f"attachment attribute {attr.get('key')!r} is not valid JSON"
+        ) from exc
+    if not isinstance(meta, dict):
+        raise GatewayPayloadError(
+            f"attachment attribute {attr.get('key')!r} is not a JSON object"
+        )
+    return meta
+
+
+def _mask_display_name(name: str, protect: Callable[[str], Any]) -> str:
+    """Run a filename through the PII pipeline, then make it marker-safe.
+
+    A masked name contains its own ``⟦TYPE#id|mask⟧`` placeholder, whose
+    ``⟦⟧|#`` characters would break the ``⟦MEDIA#…⟧`` marker parsing in the
+    console — the whole attachment chip would disappear. The placeholder is
+    collapsed to its mask text (``回拨138****5678.png``) and any surviving
+    marker metacharacters are stripped.
+    """
+    result = protect(name)
+    masked = getattr(result, "masked_text", None)
+    if masked and getattr(result, "entities", None):
+        name = masked
+    name = _PLACEHOLDER_RE.sub(r"\3", str(name))
+    return name.replace("⟦", "").replace("⟧", "").replace("|", "").replace("#", "")
+
+
+_PLACEHOLDER_RE = re.compile(r"⟦([^⟧|]*)#([0-9a-fA-F]{8,})\|([^⟧]*)⟧")
+
 
 
 def _first_attr(span: JsonDict, candidates: Iterable[str]) -> str | None:
@@ -399,6 +543,7 @@ def process_otlp_payload(
     user_attrs: tuple[str, ...],
     agent_attrs: tuple[str, ...],
     on_batch_masked: Callable[[int], None] | None = None,
+    media=None,
 ) -> JsonDict:
     """Mask every span of the payload in place; returns the same payload.
 
@@ -409,6 +554,12 @@ def process_otlp_payload(
     All entities found in the payload are persisted through ONE
     ``protect_batch``: if any step raises, nothing is written, so a dropped
     (fail-closed) batch never leaves orphan ciphertext rows behind.
+
+    *media* (:class:`~openagent_audit.media.service.MediaService`) extracts
+    attachment attributes (``openagent.attachment.N``) before masking: the
+    bytes are sealed into the media object store and replaced by a
+    ``⟦MEDIA#…⟧`` marker on the observation input. Any failure aborts the
+    batch exactly like a masking failure.
     """
     first_span = next(iter_spans(payload), {})
     trace_id = _hex_trace_id(first_span.get("traceId"))
@@ -436,6 +587,7 @@ def process_otlp_payload(
                         protect=batch.protect,
                     )
                 for span in _as_dicts(scope_spans.get("spans")):
+                    extract_span_attachments(span, media=media, protect=batch.protect)
                     mask_span(
                         span,
                         pipeline=pipeline,

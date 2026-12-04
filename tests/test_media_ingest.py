@@ -1,0 +1,374 @@
+"""Attachment ingest: OpenAgent attachments become encrypted media objects.
+
+The engine publishes ``openagent.attachment.N`` span attributes (JSON with
+fileName/mediaType/bytes/dataB64). The masking gateway must seal the bytes
+into the media object store, strip the attribute before anything is
+forwarded to Langfuse, and leave a ``⟦MEDIA#…⟧`` marker on the observation
+input that the console renders as an attachment chip.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from openagent_audit.config import Settings, UserEntry
+from openagent_audit.crypto.envelope import RsaEnvelopeCipher
+from openagent_audit.crypto.keys import LocalKeyProvider, load_public_key
+from openagent_audit.gateway.app import GatewayDeps, create_gateway_app
+from openagent_audit.gateway.otlp import (
+    GatewayPayloadError,
+    extract_span_attachments,
+)
+from openagent_audit.media.objectstore import LocalObjectStore
+from openagent_audit.media.service import MediaService
+from openagent_audit.pii.masking import MaskingPipeline, VaultWriter
+from tests.conftest import PASSPHRASE
+
+PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
+
+
+def _attachment_attr(index: int, meta: dict) -> dict:
+    return {
+        "key": f"openagent.attachment.{index}",
+        "value": {"stringValue": json.dumps(meta, ensure_ascii=False)},
+    }
+
+
+def _payload_with_attachments(*metas: dict) -> dict:
+    return {
+        "resourceSpans": [
+            {
+                "resource": {"attributes": []},
+                "scopeSpans": [
+                    {
+                        "scope": {"name": "openagent-engine"},
+                        "spans": [
+                            {
+                                "traceId": "b" * 32,
+                                "spanId": "2" * 16,
+                                "name": "llm.call",
+                                "attributes": [
+                                    {"key": "langfuse.session.id",
+                                     "value": {"stringValue": "conv-media-1"}},
+                                    {"key": "langfuse.observation.input",
+                                     "value": {"stringValue": "帮我看看这两份附件"}},
+                                    *(_attachment_attr(i, m) for i, m in enumerate(metas)),
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+
+
+def _media_meta(data: bytes, mime: str = "image/png", name: str = "chart.png") -> dict:
+    return {
+        "fileName": name,
+        "mediaType": mime,
+        "bytes": len(data),
+        "dataB64": base64.b64encode(data).decode("ascii"),
+    }
+
+
+class _NoPiiProtect:
+    """Protect stub: nothing is sensitive."""
+
+    def __call__(self, text: str):
+        return SimpleNamespace(masked_text=text, entities=[])
+
+
+# ---------------------------------------------------------------------------
+# unit: attribute extraction
+# ---------------------------------------------------------------------------
+
+
+def _unit_media(tmp_path, cipher):
+    return MediaService(cipher, LocalObjectStore(tmp_path / "objects"), bucket="agent-media")
+
+
+class TestExtractSpanAttachments:
+    @pytest.fixture()
+    def media(self, tmp_path, cipher):
+        return _unit_media(tmp_path, cipher)
+
+    def _span(self, *metas: dict, input_text: str = "看图") -> dict:
+        return {
+            "traceId": "b" * 32,
+            "name": "llm.call",
+            "attributes": [
+                {"key": "langfuse.observation.input", "value": {"stringValue": input_text}},
+                *(_attachment_attr(i, m) for i, m in enumerate(metas)),
+            ],
+        }
+
+    def _attrs(self, span) -> dict:
+        return {a["key"]: a.get("value", {}).get("stringValue") for a in span["attributes"]}
+
+    def test_attachment_is_sealed_and_the_attribute_removed(self, media):
+        span = self._span(_media_meta(PNG))
+
+        count = extract_span_attachments(span, media=media, protect=_NoPiiProtect())
+
+        assert count == 1
+        attrs = self._attrs(span)
+        assert "openagent.attachment.0" not in attrs, "base64 must never be forwarded"
+        marker = attrs["langfuse.observation.input"]
+        assert marker.startswith("看图\n")
+        assert "⟦MEDIA#s3://agent-media/" in marker
+        assert "|chart.png|image/png|70⟧" in marker
+        # stored object is ciphertext and decrypts back to the original bytes
+        key = marker.split("s3://agent-media/")[1].split("|")[0].rstrip("⟧")
+        assert media.decrypt(key) == PNG
+
+    def test_metadata_only_attachment_has_no_url(self, media):
+        span = self._span({"fileName": "big.iso", "mediaType": "application/octet-stream",
+                           "bytes": 9_000_000_000})
+
+        extract_span_attachments(span, media=media, protect=_NoPiiProtect())
+
+        marker = self._attrs(span)["langfuse.observation.input"]
+        assert "⟦MEDIA#-|big.iso|application/octet-stream|9000000000⟧" in marker
+
+    def test_multiple_attachments_keep_numeric_order(self, media):
+        metas = [_media_meta(bytes([i]), "text/plain", f"file-{i}.txt") for i in range(11)]
+        span = self._span(*metas)
+
+        extract_span_attachments(span, media=media, protect=_NoPiiProtect())
+
+        marker = self._attrs(span)["langfuse.observation.input"]
+        names = [line.split("|")[1] for line in marker.splitlines() if "⟦MEDIA#" in line]
+        assert names == [f"file-{i}.txt" for i in range(11)], "must be 0,1,...,10 not 0,1,10,2"
+
+    def test_input_attribute_is_created_when_absent(self, media):
+        span = {"traceId": "b" * 32, "name": "llm.call",
+                "attributes": [_attachment_attr(0, _media_meta(PNG))]}
+
+        extract_span_attachments(span, media=media, protect=_NoPiiProtect())
+
+        assert self._attrs(span)["langfuse.observation.input"].startswith("⟦MEDIA#")
+
+    def test_filename_pii_is_masked_and_marker_safe(self, media):
+        class PhoneNameProtect:
+            def __call__(self, text: str):
+                if "13812345678" not in text:
+                    return SimpleNamespace(masked_text=text, entities=[])
+                return SimpleNamespace(
+                    masked_text=text.replace(
+                        "13812345678", "⟦PHONE_NUMBER#ab12cd34ef567890|138****5678⟧"
+                    ),
+                    entities=["phone"],
+                )
+
+        span = self._span(_media_meta(PNG, name="回拨13812345678.png"))
+
+        extract_span_attachments(span, media=media, protect=PhoneNameProtect())
+
+        marker = self._attrs(span)["langfuse.observation.input"]
+        assert "13812345678" not in marker
+        # the placeholder's ⟦⟧| would break the console's marker parser:
+        # the name must be sanitized, the mask text stays visible
+        assert "|回拨138****5678.png|" in marker
+
+    def test_invalid_base64_fails_closed(self, media):
+        span = self._span({**_media_meta(PNG), "dataB64": "not!!base64**"})
+
+        with pytest.raises(GatewayPayloadError, match="invalid base64"):
+            extract_span_attachments(span, media=media, protect=_NoPiiProtect())
+        # the attribute (and its raw bytes) survived only in the dropped span
+        assert "openagent.attachment.0" in self._attrs(span)
+
+    def test_declared_size_mismatch_fails_closed(self, media):
+        span = self._span({**_media_meta(PNG), "bytes": 12345})
+
+        with pytest.raises(GatewayPayloadError, match="declares 12345"):
+            extract_span_attachments(span, media=media, protect=_NoPiiProtect())
+
+    def test_non_json_attribute_fails_closed(self, media):
+        span = {"traceId": "b" * 32, "name": "x",
+                "attributes": [{"key": "openagent.attachment.0",
+                                "value": {"stringValue": "plain text"}}]}
+
+        with pytest.raises(GatewayPayloadError, match="not valid JSON"):
+            extract_span_attachments(span, media=media, protect=_NoPiiProtect())
+
+    def test_missing_media_service_refuses_to_forward(self):
+        span = self._span(_media_meta(PNG))
+
+        with pytest.raises(RuntimeError, match="no media"):
+            extract_span_attachments(span, media=None, protect=_NoPiiProtect())
+
+    def test_span_without_attachments_is_untouched(self, media):
+        span = self._span()
+
+        assert extract_span_attachments(span, media=media, protect=_NoPiiProtect()) == 0
+        assert self._attrs(span)["langfuse.observation.input"] == "看图"
+
+
+# ---------------------------------------------------------------------------
+# gateway end-to-end over HTTP
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def media_gateway(tmp_path, keypair):
+    public_pem, private_pem = keypair
+    key_dir = tmp_path / "keys"
+    key_dir.mkdir()
+    (key_dir / "audit_private_key.pem").write_bytes(private_pem)
+    (key_dir / "audit_public_key.pem").write_bytes(public_pem)
+    settings = Settings(
+        audit_db_url=f"sqlite:///{(tmp_path / 'audit.db')}",
+        service_token="svc",
+        users=(UserEntry("tok-a", "alice", "auditor"),),
+        public_key_path=str(key_dir / "audit_public_key.pem"),
+        object_store="local",
+        object_store_root=str(tmp_path / "objects"),
+        gateway_ingest_token="gw-secret",
+    )
+
+    from openagent_audit.bootstrap import build_db, build_write_cipher
+
+    db = build_db(settings)
+    cipher = build_write_cipher(settings)
+    media = MediaService(cipher, LocalObjectStore(tmp_path / "objects"), bucket="agent-media")
+    # Read side (what decrypt-svc holds): same keypair, private key bound.
+    read_cipher = RsaEnvelopeCipher(load_public_key(public_pem))
+    read_cipher.bind_key_provider(LocalKeyProvider(private_pem, PASSPHRASE))
+    forwarded: list[dict] = []
+    deps = GatewayDeps(
+        settings=settings,
+        pipeline=MaskingPipeline(cipher=cipher, vault_writer=VaultWriter(db)),
+        forwarder=lambda payload: forwarded.append(json.loads(payload)),
+        media=media,
+    )
+    return {
+        "client": TestClient(create_gateway_app(deps)),
+        "forwarded": forwarded,
+        "media": media,
+        "reader": MediaService(read_cipher, LocalObjectStore(tmp_path / "objects")),
+        "objects_root": tmp_path / "objects",
+    }
+
+
+class TestGatewayAttachmentIngest:
+    def test_attachment_round_trip_over_otlp(self, media_gateway):
+        notes = "# 标题\n正文".encode()
+        payload = _payload_with_attachments(
+            _media_meta(PNG),
+            {"fileName": "notes.md", "mediaType": "text/markdown", "bytes": len(notes),
+             "dataB64": base64.b64encode(notes).decode("ascii")},
+        )
+
+        resp = media_gateway["client"].post(
+            "/v1/traces", json=payload, headers={"Authorization": "Bearer gw-secret"}
+        )
+
+        assert resp.status_code == 200, resp.text
+        (forwarded,) = media_gateway["forwarded"]
+        serialized = json.dumps(forwarded, ensure_ascii=False)
+        # raw bytes never leave the gateway
+        assert "openagent.attachment" not in serialized
+        assert base64.b64encode(PNG).decode() not in serialized
+
+        span = forwarded["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+        attrs = {a["key"]: a.get("value", {}).get("stringValue") for a in span["attributes"]}
+        marker_line = attrs["langfuse.observation.input"]
+        assert "帮我看看这两份附件" in marker_line
+        markers = [l for l in marker_line.splitlines() if "⟦MEDIA#" in l]
+        assert len(markers) == 2
+        assert "|chart.png|image/png|70⟧" in markers[0]
+        assert f"|notes.md|text/markdown|{len(notes)}⟧" in markers[1]
+
+        # sealed ciphertext in the store, decryptable with the private key
+        key = markers[0].split("s3://agent-media/")[1].split("|")[0]
+        assert media_gateway["reader"].decrypt(key) == PNG
+
+    def test_bad_attachment_fails_the_whole_batch(self, media_gateway):
+        payload = _payload_with_attachments(
+            {**_media_meta(PNG), "bytes": 999},  # size mismatch -> fail closed
+        )
+
+        resp = media_gateway["client"].post(
+            "/v1/traces", json=payload, headers={"Authorization": "Bearer gw-secret"}
+        )
+
+        assert resp.status_code == 500
+        assert "fail-closed" in resp.json()["detail"]
+        assert media_gateway["forwarded"] == [], "nothing may be forwarded"
+
+
+# ---------------------------------------------------------------------------
+# console endpoint: /v1/media
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def media_console(tmp_path, keypair, container, api_client, as_admin, as_user):
+    public_pem, _ = keypair
+    cipher = RsaEnvelopeCipher(load_public_key(public_pem))
+    store = LocalObjectStore(container.settings.object_store_root)
+    media = MediaService(cipher, store, bucket="agent-media")
+    ref = media.encrypt_and_upload(PNG, "image/png")
+    return {
+        "client": api_client,
+        "as_admin": as_admin,
+        "as_user": as_user,
+        "container": container,
+        "media": media,
+        "ref": ref,
+    }
+
+
+class TestMediaEndpoint:
+    def test_admin_can_view_and_the_reveal_is_logged(self, media_console):
+        media_console["as_admin"]()
+        resp = media_console["client"].get(
+            "/v1/media", params={"key": media_console["ref"].key, "mime": "image/png"}
+        )
+
+        assert resp.status_code == 200
+        assert resp.content == PNG
+        assert resp.headers["content-type"].startswith("image/png")
+        assert resp.headers.get("x-content-type-options") == "nosniff"
+        actions = [e.action for e in media_console["container"].db.iter_audit()]
+        assert "MEDIA_DECRYPT_PERFORMED" in actions
+
+    def test_ordinary_user_is_refused(self, media_console):
+        media_console["as_user"]()
+        resp = media_console["client"].get(
+            "/v1/media", params={"key": media_console["ref"].key, "mime": "image/png"}
+        )
+        assert resp.status_code == 403
+
+    def test_key_outside_the_media_prefix_is_rejected(self, media_console):
+        media_console["as_admin"]()
+        for bad in ("../escape", "audit-archive/2026/x.enc", "/etc/passwd", ""):
+            resp = media_console["client"].get(
+                "/v1/media", params={"key": bad, "mime": "image/png"}
+            )
+            assert resp.status_code in (400, 422), bad
+
+    def test_unknown_object_is_404(self, media_console):
+        media_console["as_admin"]()
+        resp = media_console["client"].get(
+            "/v1/media",
+            params={"key": "agent-media/2026/12/nonexistent.enc", "mime": "image/png"},
+        )
+        assert resp.status_code == 404
+
+    def test_mime_cannot_smuggle_headers(self, media_console):
+        media_console["as_admin"]()
+        resp = media_console["client"].get(
+            "/v1/media",
+            params={"key": media_console["ref"].key, "mime": "image/png\r\nX-Evil: 1"},
+        )
+        assert resp.status_code == 422

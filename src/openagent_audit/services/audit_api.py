@@ -841,6 +841,39 @@ def create_audit_app(container: AppContainer) -> FastAPI:
             "plaintext": result.plaintext,
         }
 
+    @app.get("/v1/media")
+    def media_view(request: Request, key: str, mime: str = "application/octet-stream"):
+        """Decrypt one conversation attachment. Administrator only; every
+        view is logged by the decrypt service (MEDIA_DECRYPT_PERFORMED).
+
+        ``mime`` comes from the attachment marker in the trace (the object
+        store does not record it) and is echoed back as the content type for
+        preview/download; it is validated so a crafted value cannot inject
+        response headers.
+        """
+        principal = require(request, "reveal")
+        if not re.fullmatch(r"[A-Za-z0-9/._+-]{1,127}", mime or ""):
+            raise HTTPException(status_code=422, detail="附件类型无效。")
+        try:
+            plaintext = container.reveal.reveal_media(
+                key,
+                actor=principal.username,
+                role=principal.role,
+                session_user=principal.username,
+            )
+        except RevealError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        return Response(
+            content=plaintext,
+            media_type=mime,
+            headers={
+                "Content-Disposition": "inline",
+                # Never let a browser treat decrypted bytes as active content.
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "no-store",
+            },
+        )
+
     @app.get("/internal/metrics")
     def metrics(request: Request):
         require(request, VIEW_METRICS)
