@@ -77,6 +77,67 @@ function jump() {
   load()
 }
 
+// ── 审计日志的人类可读化：动作列与详情列不再直接展示原始代码/JSON ──
+const ACTION_LABELS = {
+  LOGIN: '登录审计台',
+  ADMIN_LOGIN: '登录管理员',
+  ADMIN_LOGOUT: '退出管理员',
+  ADMIN_LOGIN_FAILED: '管理员登录失败',
+  ADMIN_LOGIN_BLOCKED: '管理员登录被拒（冷却中）',
+  ADMIN_LOGIN_REFUSED: '管理员登录被拒（测试账号）',
+  SESSION_VIEWED: '查看会话详情',
+  ENTITY_REVEAL_REQUESTED: '请求查看脱敏原文',
+  ENTITY_REVEALED: '查看脱敏原文',
+  ENTITY_REVEAL_FAILED: '查看脱敏原文失败',
+  DECRYPT_PERFORMED: '解密实体（服务操作）',
+  MEDIA_DECRYPT_PERFORMED: '解密查看附件',
+  RETENTION_RUN: '保留期清理任务'
+}
+
+const DETAIL_KEY_LABELS = {
+  session_user: '会话用户',
+  entity_id: '实体编号',
+  entity_type: '实体类型',
+  object_id: '对象',
+  object_type: '对象类型',
+  retry_after_seconds: '需等待（秒）',
+  unlock_minutes: '解锁时长（分钟）',
+  cooldown_minutes: '冷却时长（分钟）',
+  reason: '原因',
+  trace_id: 'trace',
+  session_id: '会话',
+  via: '登录方式',
+  deleted_traces: '删除 trace 数',
+  expired_entities: '过期实体数',
+  error: '错误'
+}
+
+function actionLabel(action) {
+  return ACTION_LABELS[action] || action
+}
+
+function actionRaw(action) {
+  // 已知动作不需要再展示英文代码；未知动作本身就是要看的内容
+  return ACTION_LABELS[action] ? action : ''
+}
+
+function detailLines(row) {
+  const d = row.detail
+  if (!d || typeof d !== 'object') return []
+  return Object.entries(d)
+    .filter(([, v]) => v !== null && v !== undefined && v !== '')
+    .map(([k, v]) => ({
+      label: DETAIL_KEY_LABELS[k] || k,
+      value: typeof v === 'object' ? JSON.stringify(v) : String(v)
+    }))
+}
+
+function rawDetail(row) {
+  return row.detail && typeof row.detail === 'object'
+    ? JSON.stringify(row.detail, null, 2)
+    : String(row.detail ?? '')
+}
+
 onMounted(() => {
   if (!auth.isAdmin) return
   load()
@@ -161,20 +222,36 @@ watch(() => auth.isAdmin, (isAdmin) => {
           <span>{{ row.role_label }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="动作" min-width="160">
+      <el-table-column label="动作" min-width="150">
         <template #default="{ row }">
-          <span class="mono">{{ row.action }}</span>
+          <div>{{ actionLabel(row.action) }}</div>
+          <div v-if="actionRaw(row.action)" class="text-muted action-code">{{ row.action }}</div>
+        </template>
+      </el-table-column>
+      <el-table-column prop="object_type" label="对象类型" width="95">
+        <template #default="{ row }">
+          <span class="small">{{ row.object_type || '-' }}</span>
         </template>
       </el-table-column>
       <el-table-column label="对象" min-width="150">
         <template #default="{ row }">
-          <div class="small text-secondary">{{ row.object_type || '-' }}</div>
-          <span class="mono small">{{ row.object_id || '' }}</span>
+          <div class="mono object-id" :title="row.object_id">{{ row.object_id || '-' }}</div>
         </template>
       </el-table-column>
-      <el-table-column label="详情" min-width="260">
+      <el-table-column label="详情" min-width="280">
         <template #default="{ row }">
-          <span v-if="row.detail" class="mono detail">{{ row.detail }}</span>
+          <div v-if="detailLines(row).length" class="detail-block">
+            <div v-for="(line, i) in detailLines(row)" :key="i" class="detail-line">
+              <span class="detail-k">{{ line.label }}</span>
+              <span class="mono detail-v" :title="line.value">{{ line.value }}</span>
+            </div>
+            <el-popover placement="top" :width="420" trigger="click">
+              <template #reference>
+                <el-button link size="small" class="raw-toggle">原始 JSON</el-button>
+              </template>
+              <pre class="detail-raw">{{ rawDetail(row) }}</pre>
+            </el-popover>
+          </div>
           <span v-else class="text-muted">-</span>
         </template>
       </el-table-column>
@@ -208,11 +285,30 @@ watch(() => auth.isAdmin, (isAdmin) => {
 .small { font-size: 12.5px; }
 .text-secondary { color: #64748b; }
 .text-muted { color: #94a3b8; }
-.detail { word-break: break-all; color: #475569; font-size: 12px; }
 .pager-wrap { display: flex; justify-content: center; align-items: center;
   gap: 10px; margin-top: 20px; }
 .jump-form { display: flex; align-items: center; gap: 4px; }
 .jump-label { font-size: 13px; color: #475569; }
 .jump-input { width: 64px; }
 .jump-input :deep(.el-input__inner) { text-align: center; }
+
+/* ── 审计日志可读化 ── */
+.action-code { font-size: 11px; font-family: ui-monospace, Consolas, monospace; }
+.object-id {
+  max-width: 220px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; color: #475569;
+}
+.detail-block { display: flex; flex-direction: column; gap: 2px; }
+.detail-line { display: flex; gap: 8px; align-items: baseline; font-size: 12.5px; }
+.detail-k { color: #64748b; flex: none; }
+.detail-v {
+  color: #334155; max-width: 340px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.raw-toggle { padding: 0; margin-top: 4px; font-size: 12px; }
+.detail-raw {
+  margin: 0; max-height: 300px; overflow: auto; font-size: 12px;
+  white-space: pre-wrap; word-break: break-all; background: #f8fafc;
+  border: 1px solid #eef2f6; border-radius: 6px; padding: 10px 12px;
+}
 </style>

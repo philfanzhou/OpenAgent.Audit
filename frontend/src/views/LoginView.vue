@@ -104,9 +104,9 @@ async function tokenLogin() {
             </el-button>
           </el-form>
         </el-collapse-item>
-        <el-collapse-item name="token">
+        <el-collapse-item v-if="!ssoEnabled" name="token">
           <template #title>
-            <span class="test-title">用访问令牌登录（本地/内网部署）</span>
+            <span class="test-title">用访问令牌登录（本地/无 SSO 部署）</span>
           </template>
           <el-form label-position="top" @submit.prevent="tokenLogin">
             <el-form-item label="访问令牌">
