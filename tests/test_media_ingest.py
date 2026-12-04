@@ -13,9 +13,11 @@ import base64
 import json
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from openagent_audit.bootstrap import build_db
 from openagent_audit.config import Settings, UserEntry
 from openagent_audit.crypto.envelope import RsaEnvelopeCipher
 from openagent_audit.crypto.keys import LocalKeyProvider, load_public_key
@@ -27,6 +29,8 @@ from openagent_audit.gateway.otlp import (
 from openagent_audit.media.objectstore import LocalObjectStore
 from openagent_audit.media.service import MediaService
 from openagent_audit.pii.masking import MaskingPipeline, VaultWriter
+from openagent_audit.services.audit_api import build_container, create_audit_app
+from openagent_audit.tracing.trace_store import LangfuseTraceStore
 from tests.conftest import PASSPHRASE
 
 PNG = base64.b64decode(
@@ -307,8 +311,128 @@ class TestGatewayAttachmentIngest:
 
 
 # ---------------------------------------------------------------------------
-# console endpoint: /v1/media
+# cross-component: gateway -> Langfuse -> console -> admin decrypts
 # ---------------------------------------------------------------------------
+
+
+class TestAttachmentEndToEnd:
+    def test_attachment_flows_from_otlp_ingest_to_admin_preview(self, tmp_path, keypair):
+        """One attachment, the whole plane: the engine's OTLP export enters
+        the masking gateway, Langfuse (mocked at its OTLP and v2 observation
+        endpoints) ends up holding only the marker, the console session
+        detail shows it, and an administrator decrypts the original bytes
+        through /v1/media."""
+        public_pem, private_pem = keypair
+        key_dir = tmp_path / "keys"
+        key_dir.mkdir()
+        (key_dir / "audit_private_key.pem").write_bytes(private_pem)
+        (key_dir / "audit_public_key.pem").write_bytes(public_pem)
+        objects = tmp_path / "objects"
+
+        # -- the masking gateway, with a capturing forwarder --------------
+        gateway_settings = Settings(
+            audit_db_url=f"sqlite:///{(tmp_path / 'gateway.db')}",
+            public_key_path=str(key_dir / "audit_public_key.pem"),
+            object_store="local",
+            object_store_root=str(objects),
+            gateway_ingest_token="gw-secret",
+        )
+        forwarded: list[dict] = []
+
+        def forwarder(payload: bytes) -> None:
+            forwarded.append(json.loads(payload))
+
+        gateway_deps = GatewayDeps(
+            settings=gateway_settings,
+            pipeline=MaskingPipeline(
+                cipher=RsaEnvelopeCipher(load_public_key(public_pem)),
+                vault_writer=VaultWriter(build_db(gateway_settings)),
+            ),
+            forwarder=forwarder,
+            media=MediaService(
+                RsaEnvelopeCipher(load_public_key(public_pem)),
+                LocalObjectStore(objects),
+            ),
+        )
+        gateway = TestClient(create_gateway_app(gateway_deps))
+
+        resp = gateway.post(
+            "/v1/traces",
+            json=_payload_with_attachments(_media_meta(PNG)),
+            headers={"Authorization": "Bearer gw-secret"},
+        )
+        assert resp.status_code == 200, resp.text
+
+        # -- "Langfuse": the OTLP payload it received, served back as v2
+        # observation rows (the mapping the real OTLP endpoint performs) ----
+        def otlp_to_observations(payload: dict) -> list[dict]:
+            rows = []
+            for span in payload["resourceSpans"][0]["scopeSpans"][0]["spans"]:
+                attrs = {
+                    a["key"]: a.get("value", {}).get("stringValue")
+                    for a in span.get("attributes", [])
+                }
+                rows.append({
+                    "id": span.get("spanId", "obs-1"),
+                    "traceId": span.get("traceId"),
+                    "sessionId": attrs.get("langfuse.session.id", ""),
+                    "startTime": "2026-12-04T09:00:00Z",
+                    "name": span.get("name", ""),
+                    "input": attrs.get("langfuse.observation.input", ""),
+                    "tags": [],
+                })
+            return rows
+
+        rows = otlp_to_observations(forwarded[0])
+
+        def langfuse_handler(request: httpx.Request) -> httpx.Response:
+            cursor = request.url.params.get("cursor")
+            offset = 0 if not cursor else int(cursor.split("-")[-1])
+            data = rows[offset : offset + 100]
+            meta = {"cursor": f"off-{offset + 100}"} if offset + 100 < len(rows) else {}
+            return httpx.Response(200, json={"data": data, "meta": meta})
+
+        langfuse = httpx.Client(
+            transport=httpx.MockTransport(langfuse_handler),
+            base_url="https://lf", auth=("pk", "sk"),
+        )
+        trace_store = LangfuseTraceStore("https://lf", "pk", "sk", client=langfuse)
+
+        # -- the console app, sharing the same object store as the gateway --
+        console_settings = Settings(
+            audit_db_url=f"sqlite:///{(tmp_path / 'console.db')}",
+            service_token="svc",
+            users=(UserEntry("tok-a", "alice", "user"),),
+            admin_password="admin@123456",
+            local_private_key_path=str(key_dir / "audit_private_key.pem"),
+            local_private_key_passphrase=PASSPHRASE.decode(),
+            public_key_path=str(key_dir / "audit_public_key.pem"),
+            object_store="local",
+            object_store_root=str(objects),
+        )
+        container = build_container(console_settings)
+        container.trace_store = trace_store
+        console = TestClient(create_audit_app(container))
+        console.post("/ui/login", data={"token": "tok-a"}, follow_redirects=False)
+
+        detail = console.get("/v1/sessions/conv-media-1")
+        assert detail.status_code == 200, detail.text
+        observation = detail.json()["traces"][0]["observations"][0]
+        assert "⟦MEDIA#s3://agent-media/" in (observation.get("input") or "")
+
+        # -- the administrator decrypts and previews the same bytes --------
+        console.post("/v1/admin/login", json={"username": "admin", "password": "admin@123456"})
+        marker = next(
+            line for line in (observation.get("input") or "").splitlines() if "⟦MEDIA#" in line
+        )
+        key = marker.split("s3://agent-media/")[1].split("|")[0]
+        media = console.get("/v1/media", params={"key": key, "mime": "image/png"})
+
+        assert media.status_code == 200, media.text
+        assert media.content == PNG
+
+        actions = [e.action for e in container.db.iter_audit()]
+        assert "MEDIA_DECRYPT_PERFORMED" in actions
 
 
 @pytest.fixture()
