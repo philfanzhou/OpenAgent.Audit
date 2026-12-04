@@ -3,7 +3,7 @@ import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { api } from '../api'
-import { auth, setPrincipal } from '../store'
+import { auth } from '../store'
 import { parseEntSegments } from '../entmark'
 
 const route = useRoute()
@@ -115,6 +115,44 @@ function fmtBytes(n) {
   return n + ' B'
 }
 
+// ── 附件展示：文本流里不再混入小芯片，附件独立成行平铺卡片 ──
+// messageParts() 把含标记的文本拆成「正文片段 + 附件列表」两部分，
+// 附件在消息卡片底部像邮件附件一样逐个平铺，扫描对话时一眼可见。
+function messageParts(text) {
+  const segs = parseEntSegments(text)
+  return {
+    text: segs.filter((s) => s.type !== 'media'),
+    media: segs.filter((s) => s.type === 'media')
+  }
+}
+
+function mediaIcon(mime) {
+  const m = mime || ''
+  if (m.startsWith('image/')) return '🖼'
+  if (m.startsWith('audio/')) return '🎵'
+  if (m.startsWith('video/')) return '🎬'
+  if (m.startsWith('text/')) return '📄'
+  if (m.includes('pdf')) return '📕'
+  if (m.includes('zip') || m.includes('compressed') || m.includes('tar')) return '🗜'
+  if (m.includes('json') || m.includes('xml') || m.includes('sheet') || m.includes('excel') || m.includes('word')) return '📊'
+  return '📦'
+}
+
+function mediaState(seg) {
+  if (seg.url === '-') return { label: '未入审计存档', cls: 'att-st-none' }
+  if (auth.isAdmin) return { label: '点击查看（留痕）', cls: 'att-st-admin' }
+  return { label: '管理员可查看', cls: 'att-st-user' }
+}
+
+async function copyMediaText() {
+  try {
+    await navigator.clipboard.writeText(mediaPreview.value.text || '')
+    ElMessage.success('已复制到剪贴板')
+  } catch {
+    window.prompt('请手动复制：', mediaPreview.value.text || '')
+  }
+}
+
 onMounted(load)
 watch(sessionId, () => {
   revealed.value = {}
@@ -168,21 +206,12 @@ watch(sessionId, () => {
           <span v-if="o.latency_ms" class="text-secondary small">{{ o.latency_ms }}ms</span>
         </p>
 
-        <!-- 用户输入：蓝色系 -->
+        <!-- 用户输入：蓝色系；附件不混入正文，在消息底部独立成行平铺 -->
         <div v-if="o.input" class="msg msg-user">
           <div class="msg-label label-user">用户</div>
           <div class="msg-body">
-            <template v-for="(seg, idx) in parseEntSegments(o.input)" :key="'i' + idx">
+            <template v-for="(seg, idx) in messageParts(o.input).text" :key="'i' + idx">
               <span v-if="seg.type === 'text'">{{ seg.text }}</span>
-              <span v-else-if="seg.type === 'media'">
-                <button
-                  class="media-chip"
-                  :title="seg.url === '-' ? '未入审计存档' : '点击查看附件'"
-                  @click="openMedia(seg)"
-                >
-                  📎 {{ seg.name }}（{{ seg.mime }}，{{ fmtBytes(seg.bytes) }}）
-                </button>
-              </span>
               <span v-else-if="revealed[seg.entityId]" class="ent-revealed">{{ revealed[seg.entityId] }}</span>
               <button
                 v-else
@@ -193,6 +222,22 @@ watch(sessionId, () => {
                 {{ seg.mask }}
               </button>
             </template>
+            <div v-if="messageParts(o.input).media.length" class="attachment-bar">
+              <button
+                v-for="seg in messageParts(o.input).media"
+                :key="seg.url + seg.name"
+                class="attachment-tile"
+                :class="{ 'is-clickable': seg.url !== '-' && auth.isAdmin }"
+                @click="openMedia(seg)"
+              >
+                <span class="att-icon">{{ mediaIcon(seg.mime) }}</span>
+                <span class="att-info">
+                  <span class="att-name">{{ seg.name }}</span>
+                  <span class="att-meta">{{ seg.mime }} · {{ fmtBytes(seg.bytes) }}</span>
+                </span>
+                <span class="att-state" :class="mediaState(seg).cls">{{ mediaState(seg).label }}</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -200,17 +245,8 @@ watch(sessionId, () => {
         <div v-if="o.output" class="msg msg-agent">
           <div class="msg-label label-agent">模型</div>
           <div class="msg-body">
-            <template v-for="(seg, idx) in parseEntSegments(o.output)" :key="'o' + idx">
+            <template v-for="(seg, idx) in messageParts(o.output).text" :key="'o' + idx">
               <span v-if="seg.type === 'text'">{{ seg.text }}</span>
-              <span v-else-if="seg.type === 'media'">
-                <button
-                  class="media-chip"
-                  :title="seg.url === '-' ? '未入审计存档' : '点击查看附件'"
-                  @click="openMedia(seg)"
-                >
-                  📎 {{ seg.name }}（{{ seg.mime }}，{{ fmtBytes(seg.bytes) }}）
-                </button>
-              </span>
               <span v-else-if="revealed[seg.entityId]" class="ent-revealed">{{ revealed[seg.entityId] }}</span>
               <button
                 v-else
@@ -221,6 +257,22 @@ watch(sessionId, () => {
                 {{ seg.mask }}
               </button>
             </template>
+            <div v-if="messageParts(o.output).media.length" class="attachment-bar">
+              <button
+                v-for="seg in messageParts(o.output).media"
+                :key="seg.url + seg.name"
+                class="attachment-tile"
+                :class="{ 'is-clickable': seg.url !== '-' && auth.isAdmin }"
+                @click="openMedia(seg)"
+              >
+                <span class="att-icon">{{ mediaIcon(seg.mime) }}</span>
+                <span class="att-info">
+                  <span class="att-name">{{ seg.name }}</span>
+                  <span class="att-meta">{{ seg.mime }} · {{ fmtBytes(seg.bytes) }}</span>
+                </span>
+                <span class="att-state" :class="mediaState(seg).cls">{{ mediaState(seg).label }}</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -229,25 +281,47 @@ watch(sessionId, () => {
     <el-dialog
       :model-value="mediaPreview.visible"
       :title="mediaPreview.name"
-      width="720px"
+      width="760px"
+      top="6vh"
       @update:model-value="(v) => { if (!v) closeMedia() }"
       @close="closeMedia"
     >
       <div v-loading="mediaPreview.loading" class="media-preview">
-        <img
+        <el-image
           v-if="mediaPreview.kind === 'image'"
           :src="mediaPreview.url"
           :alt="mediaPreview.name"
+          :preview-src-list="[mediaPreview.url]"
+          :initial-index="0"
+          fit="contain"
           class="media-image"
+          hide-on-click-modal
         />
-        <pre v-else-if="mediaPreview.kind === 'text'" class="media-text">{{ mediaPreview.text }}</pre>
+        <div v-else-if="mediaPreview.kind === 'text'" class="media-text-wrap">
+          <pre class="media-text">{{ mediaPreview.text }}</pre>
+        </div>
         <div v-else-if="mediaPreview.kind === 'binary'" class="media-binary">
           <p class="small text-secondary">该类型不支持在线预览，可下载后查看。</p>
-          <a :href="mediaPreview.url" :download="mediaPreview.name">
-            <el-button type="primary" size="small">下载附件</el-button>
-          </a>
         </div>
       </div>
+      <template #footer>
+        <div class="media-footer">
+          <span class="media-footer-note" v-if="!mediaPreview.loading && mediaPreview.kind">
+            本次查看已记录到审计日志
+          </span>
+          <span class="media-footer-actions">
+            <el-button v-if="mediaPreview.kind === 'text'" size="small" @click="copyMediaText">复制文本</el-button>
+            <a
+              v-if="mediaPreview.url && mediaPreview.kind !== 'text'"
+              :href="mediaPreview.url"
+              :download="mediaPreview.name"
+            >
+              <el-button type="primary" size="small">下载</el-button>
+            </a>
+            <el-button size="small" @click="closeMedia">关闭</el-button>
+          </span>
+        </div>
+      </template>
     </el-dialog>
   </div>
 </template>
@@ -255,26 +329,68 @@ watch(sessionId, () => {
 <style scoped>
 .page-title .mono { font-size: 20px; }
 .mono { font-family: ui-monospace, Consolas, monospace; font-size: 0.92em; }
-.media-chip {
-  cursor: pointer;
-  border: 1px dashed #c7d2fe;
-  background: #fffbeb;
-  color: #92400e;
-  border-radius: 6px;
-  padding: 2px 10px;
-  font-size: 0.92em;
-  margin: 2px 4px 2px 0;
-  display: inline-block;
+
+/* ── 附件卡片：像邮件附件一样独立成行平铺，一眼可见 ── */
+.attachment-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed #e2e8f0;
 }
-.media-chip:hover { background: #fef3c7; }
-.media-preview { display: flex; flex-direction: column; gap: 12px; }
-.media-image { max-width: 100%; max-height: 68vh; object-fit: contain; display: block; margin: 0 auto; }
+.attachment-tile {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 100%;
+  padding: 8px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #fbfdff;
+  cursor: default;
+  text-align: left;
+  font: inherit;
+}
+.attachment-tile.is-clickable {
+  cursor: pointer;
+  border-color: #c7d2fe;
+  background: #f8faff;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.attachment-tile.is-clickable:hover {
+  border-color: #818cf8;
+  background: #eef2ff;
+}
+.att-icon { font-size: 20px; line-height: 1; }
+.att-info { display: flex; flex-direction: column; min-width: 0; }
+.att-name {
+  font-weight: 600;
+  font-size: 13px;
+  color: #1e293b;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.att-meta { font-size: 11.5px; color: #94a3b8; margin-top: 2px; }
+.att-state { font-size: 11.5px; white-space: nowrap; align-self: center; }
+.att-st-admin { color: #4f46e5; }
+.att-st-user { color: #94a3b8; }
+.att-st-none { color: #d97706; }
+
+.media-preview { display: flex; flex-direction: column; gap: 12px; min-height: 120px; }
+.media-image { max-width: 100%; max-height: 68vh; display: block; margin: 0 auto; }
+.media-text-wrap { margin: 0; }
 .media-text {
   background: #f8fafc; border: 1px solid #eef2f6; border-radius: 8px;
   padding: 12px 16px; margin: 0; white-space: pre-wrap; word-break: break-all;
   max-height: 68vh; overflow: auto; font-size: 13px; color: #334155;
 }
 .media-binary { text-align: center; padding: 16px 0; }
+.media-footer { display: flex; justify-content: space-between; align-items: center; width: 100%; }
+.media-footer-note { font-size: 12px; color: #94a3b8; }
+.media-footer-actions { display: flex; gap: 8px; }
 .meta-line { color: #475569; font-size: 13px; margin: 0 0 6px; }
 .obs-head { margin: 16px 0 8px; display: flex; align-items: center; gap: 8px; }
 .obs-kind-label { font-size: 11.5px; font-weight: 600; color: #94a3b8;
