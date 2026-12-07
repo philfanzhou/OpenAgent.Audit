@@ -169,9 +169,11 @@ onMounted(load)
     </el-table>
 
     <div class="pager-wrap">
+      <!-- page-count 用后端钳制后的页数（200 条上限 = 最多 20 页），
+           不能用原始 total——那会算出第 21 页但后端永远返回第 20 页的内容 -->
       <el-pagination
         v-model:current-page="page"
-        :total="total"
+        :page-count="totalPages"
         :page-size="10"
         layout="prev, pager, next"
         background

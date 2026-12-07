@@ -258,9 +258,10 @@ watch(() => auth.isAdmin, (isAdmin) => {
     </el-table>
 
     <div class="pager-wrap">
+      <!-- 同会话列表：用后端钳制后的页数，超限时第 20 页即终点 -->
       <el-pagination
         v-model:current-page="page"
-        :total="total"
+        :page-count="totalPages"
         :page-size="10"
         layout="prev, pager, next"
         background
