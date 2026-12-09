@@ -43,7 +43,7 @@ dev = ["pytest>=8", "pytest-asyncio>=0.23", "pytest-cov", "opentelemetry-proto>=
 where = ["src"]
 
 [tool.setuptools.package-data]
-openagent_audit = ["services/templates/*.html"]
+openagent_audit = ["services/templates/*.html", "services/static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
