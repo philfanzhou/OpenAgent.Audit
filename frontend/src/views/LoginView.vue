@@ -82,14 +82,14 @@ async function tokenLogin() {
         <el-collapse-item name="test">
           <template #title>
             <span class="test-title">
-              用测试账号登录（{{ ssoEnabled ? 'SSO 不可用时备用' : 'OpenAgent 未传递身份时使用' }}）
+              账号登录（{{ ssoEnabled ? 'SSO 不可用时备用' : 'OpenAgent 未传递身份时使用' }}）
             </span>
           </template>
           <el-form label-position="top" @submit.prevent="testLogin">
-            <el-form-item label="测试账号">
-              <el-input v-model="username" autocomplete="username" placeholder="test" />
+            <el-form-item label="账号">
+              <el-input v-model="username" autocomplete="username" placeholder="账号" />
             </el-form-item>
-            <el-form-item label="测试账号密码">
+            <el-form-item label="密码">
               <el-input
                 v-model="password"
                 type="password"
@@ -98,10 +98,10 @@ async function tokenLogin() {
               />
             </el-form-item>
             <el-text size="small" type="info" class="test-note">
-              仅为普通用户，<strong>不能</strong>登录管理员，1 小时后自动退出。
+              支持测试账号与本地静态账号，均为普通用户。测试账号 1 小时后自动退出且不能登录管理员。
             </el-text>
             <el-button class="w-100 mt-2" type="primary" :loading="loading" native-type="submit">
-              用测试账号登录
+              账号登录
             </el-button>
           </el-form>
         </el-collapse-item>
