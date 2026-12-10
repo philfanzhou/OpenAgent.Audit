@@ -209,7 +209,7 @@ watch(() => auth.isAdmin, (isAdmin) => {
     <el-table :data="entries" stripe class="log-table">
       <el-table-column label="时间" min-width="170">
         <template #default="{ row }">
-          <span class="mono text-secondary">{{ row.ts }}</span>
+          <span class="mono text-secondary">{{ row.ts_display }}</span>
         </template>
       </el-table-column>
       <el-table-column label="账号" min-width="140">

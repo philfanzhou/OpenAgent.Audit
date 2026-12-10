@@ -802,7 +802,7 @@ def create_audit_app(container: AppContainer) -> FastAPI:
                 {
                     "seq": e.seq,
                     "ts": e.ts.isoformat(),
-                    "ts_display": to_display(e.ts, display_tz).isoformat(),
+                    "ts_display": to_display(e.ts, display_tz).strftime("%Y-%m-%d %H:%M:%S"),
                     "actor": e.actor,
                     "role": e.role,
                     "role_label": ROLE_LABELS.get(e.role, e.role),
