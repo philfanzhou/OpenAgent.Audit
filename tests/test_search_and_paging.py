@@ -211,12 +211,12 @@ class TestAuditLogSearch:
         entry = admin_client.get("/v1/audit-log").json()["entries"][0]
 
         assert entry["ts"].endswith("+00:00")
+        # display value: naive "%Y-%m-%d %H:%M:%S" in the display timezone,
+        # i.e. the UTC timestamp shifted by eight hours
         assert entry["ts_display"]
-        # display value is the UTC one shifted by eight hours
         utc = datetime.fromisoformat(entry["ts"])
-        shown = datetime.fromisoformat(entry["ts_display"])
-        assert shown.astimezone(timezone.utc) == utc
-        assert shown.utcoffset() == timedelta(hours=8)
+        shown = datetime.strptime(entry["ts_display"], "%Y-%m-%d %H:%M:%S")
+        assert shown == (utc + timedelta(hours=8)).replace(tzinfo=None)
 
     def test_paging_and_truncation(self, admin_client, container):
         self._seed(container, MAX_VISIBLE + 25)
