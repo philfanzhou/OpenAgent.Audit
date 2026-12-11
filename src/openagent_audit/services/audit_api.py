@@ -25,6 +25,7 @@ import secrets
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import quote, unquote
 
 import httpx
 from fastapi import FastAPI, Form, HTTPException, Request
@@ -436,7 +437,10 @@ def create_audit_app(container: AppContainer) -> FastAPI:
         header = request.headers.get("authorization", "")
         token = header[7:].strip() if header[:7].lower() == "bearer " else None
         if token is None:
-            token = request.cookies.get(_IDENTITY_COOKIE)
+            stored = request.cookies.get(_IDENTITY_COOKIE)
+            # Written percent-encoded (see the login handler); decoding here
+            # keeps the raw bytes out of the cookie jar.
+            token = unquote(stored) if stored else None
         return container.identities.resolve(token)
 
     def require(request: Request, permission: str) -> Principal:
@@ -1192,11 +1196,15 @@ def create_audit_app(container: AppContainer) -> FastAPI:
         response = RedirectResponse("/ui/sessions", status_code=302)
         response.set_cookie(_SESSION_COOKIE, session.token, **secure)
         if token.strip():
-            # Cookie value comes from a form field: only plain token characters
-            # are stored, so header/control characters cannot reach the
-            # Set-Cookie line (cookie injection).
-            if re.fullmatch(r"[A-Za-z0-9._~+=/-]{1,256}", token.strip()):
-                response.set_cookie(_IDENTITY_COOKIE, token.strip(), **secure)
+            # Kept so API clients can reuse the same browser session. The
+            # form value is percent-encoded before it becomes a cookie value:
+            # no raw user bytes (CR/LF, separators) can reach the Set-Cookie
+            # line, and the charset is limited on top of that.
+            response.set_cookie(
+                _IDENTITY_COOKIE,
+                quote(token.strip(), safe=""),
+                **secure,
+            )
         return response
 
     @app.post("/ui/logout")
