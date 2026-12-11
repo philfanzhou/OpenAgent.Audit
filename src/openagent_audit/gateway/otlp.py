@@ -36,8 +36,6 @@ from typing import Any
 AttrValue = int | float | bool | str
 JsonDict = dict[str, Any]
 
-_DROP = object()
-
 # Attachments published by the OpenAgent engine on the turn span, one
 # attribute per file: ``openagent.attachment.0``, ``.1``, ... Each value is
 # JSON: {"fileName": ..., "mediaType": ..., "bytes": ..., "dataB64": ...}.
@@ -365,7 +363,6 @@ def mask_span(
             session_id=_first_attr(span, session_attrs),
         )
 
-    trace_id = _hex_trace_id(span.get("traceId")) or span.get("traceId")
     session_id = _first_attr(span, session_attrs)
     user_id = _first_attr(span, user_attrs)
     agent_id = _first_attr(span, agent_attrs)
