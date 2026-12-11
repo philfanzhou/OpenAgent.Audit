@@ -17,6 +17,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from openagent_audit.services import decrypt_app, decrypt_svc
 from openagent_audit.services.audit_log_service import AuditLogService
 from openagent_audit.services.decrypt_client import HttpDecryptService
 from openagent_audit.services.decrypt_svc import DecryptServiceDeps, create_decrypt_app
@@ -180,3 +181,20 @@ def test_http_client_adapter(cipher, db):
     assert seen["actor"] == "admin"
     assert seen["session_user"] == "alice"
     assert seen["auth"] == f"Bearer {SERVICE_TOKEN}"
+
+@pytest.mark.parametrize("load_app", [lambda: decrypt_app.app, decrypt_svc.create_app], ids=["asgi", "factory"])
+def test_entrypoints_respect_disabled_object_store(load_app, cipher, tmp_path, monkeypatch):
+    objects = tmp_path / "objects"
+    monkeypatch.setenv("AUDIT_DB_URL", f"sqlite:///{tmp_path / 'audit.db'}")
+    monkeypatch.setenv("AUDIT_OBJECT_STORE", "none")
+    monkeypatch.setenv("AUDIT_OBJECT_STORE_ROOT", str(objects))
+    monkeypatch.setenv("AUDIT_SERVICE_TOKEN", SERVICE_TOKEN)
+    monkeypatch.setattr(decrypt_svc, "build_cipher", lambda settings: cipher)
+
+    with TestClient(load_app()) as client:
+        response = client.post(
+            "/v1/decrypt-media", headers=_headers(),
+            json={"object_key": "media/test", "actor": "admin"},
+        )
+    assert response.status_code == 501
+    assert not objects.exists()
