@@ -73,6 +73,7 @@ def test_same_text_cached_detection_but_fresh_ciphertext(cipher, db):
     second = scoped.protect(text, trace_id="t6", session_id="s6")
     # detection ran once (cached), sealing twice
     assert spy.calls == 1
+    assert first.entities[0].value == second.entities[0].value == VALID_PHONE
     assert [e.mask for e in first.entities] == [e.mask for e in second.entities]
     assert [e.entity_id for e in first.entities] != [e.entity_id for e in second.entities]
     assert first.entities[0].ciphertext != second.entities[0].ciphertext
