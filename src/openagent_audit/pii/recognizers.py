@@ -131,6 +131,40 @@ def _is_run_char(ch: str) -> bool:
     return ch.isdigit() or ch in "- \u00a0"
 
 
+def _phone_candidate(text: str, normalized: str, m: re.Match[str]) -> Span | None:
+    """The phone span for one regex match, or ``None`` when it is rejected.
+
+    A match is rejected when it is not 11 digits, or when it is only a slice
+    of a digit run that cannot be read as whole phone numbers.
+    """
+    d = digits_only(m.group(0))
+    if len(d) != 11:
+        return None
+    start, end = m.start(), m.end()
+
+    # Walk the surrounding *number run*, treating the same separators the
+    # pattern allows as part of the run (so "138-1234-5678" is one run,
+    # while "138 1234 5678," still ends at the comma).
+    run_start = start
+    while run_start > 0 and _is_run_char(normalized[run_start - 1]):
+        run_start -= 1
+    run_end = end
+    while run_end < len(normalized) and _is_run_char(normalized[run_end]):
+        run_end += 1
+    run_len = len(digits_only(normalized[run_start:run_end]))
+
+    # Accept when the run can be explained as whole numbers:
+    #   11               -> one phone number
+    #   22, 33, … (11n)  -> concatenated phone numbers
+    #   29 / 26 / 30     -> a phone number glued to an 18/15/19-digit
+    #                       ID or card; the ID recognizer claims the tail
+    #                       and overlap resolution keeps both spans
+    explained = run_len % 11 == 0 or run_len in (11 + 18, 11 + 15, 11 + 19)
+    if explained:
+        return Span(start, end, "PHONE_NUMBER", 0.95, text[start:end])
+    return None
+
+
 def _phone_recognizer(text: str) -> list[Span]:
     """Detect 11-digit mainland mobile numbers.
 
@@ -163,31 +197,9 @@ def _phone_recognizer(text: str) -> list[Span]:
     # The "multiple of 11" rule is what keeps adjacent numbers detectable
     # without inventing false positives inside ID/bank numbers.
     for m in re.finditer(rf"1[3-9](?:{_SEP}\d){{9}}", normalized):
-        d = digits_only(m.group(0))
-        if len(d) != 11:
-            continue
-        start, end = m.start(), m.end()
-
-        # Walk the surrounding *number run*, treating the same separators the
-        # pattern allows as part of the run (so "138-1234-5678" is one run,
-        # while "138 1234 5678," still ends at the comma).
-        run_start = start
-        while run_start > 0 and _is_run_char(normalized[run_start - 1]):
-            run_start -= 1
-        run_end = end
-        while run_end < len(normalized) and _is_run_char(normalized[run_end]):
-            run_end += 1
-        run_len = len(digits_only(normalized[run_start:run_end]))
-
-        # Accept when the run can be explained as whole numbers:
-        #   11               -> one phone number
-        #   22, 33, … (11n)  -> concatenated phone numbers
-        #   29 / 26 / 30     -> a phone number glued to an 18/15/19-digit
-        #                       ID or card; the ID recognizer claims the tail
-        #                       and overlap resolution keeps both spans
-        explained = run_len % 11 == 0 or run_len in (11 + 18, 11 + 15, 11 + 19)
-        if explained:
-            out.append(Span(start, end, "PHONE_NUMBER", 0.95, text[start:end]))
+        span = _phone_candidate(text, normalized, m)
+        if span is not None:
+            out.append(span)
     return out
 
 
