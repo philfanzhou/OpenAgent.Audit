@@ -139,6 +139,11 @@ class _MaskingCache:
                 self._data.popitem(last=False)
 
 
+def _backoff_seconds(attempt: int) -> float:
+    """Seconds to wait before the next vault write attempt (bounded backoff)."""
+    return min(0.5 * (2**attempt), 4.0)
+
+
 class VaultWriter:
     """Batch insert with bounded retries (proposal §02 通路① “密文写入可靠性”)."""
 
@@ -161,7 +166,7 @@ class VaultWriter:
             except Exception as exc:
                 last_error = exc
                 if attempt + 1 < self._attempts:
-                    time.sleep(min(0.5 * (2**attempt), 4.0))  # bounded backoff
+                    time.sleep(_backoff_seconds(attempt))  # bounded backoff
         raise RuntimeError(f"vault write failed after {self._attempts} attempts") from last_error
 
 
