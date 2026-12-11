@@ -509,3 +509,25 @@ class TestMediaEndpoint:
             params={"key": media_console["ref"].key, "mime": "image/png\r\nX-Evil: 1"},
         )
         assert resp.status_code == 422
+
+    def test_active_content_mimes_are_downloaded_not_rendered(self, media_console):
+        """The mime comes from the untrusted attachment marker: text/html (or
+        SVG) must never be served inline in the console origin, or a crafted
+        attachment runs attacker JS with the admin session attached."""
+        media_console["as_admin"]()
+        for active in ("text/html", "image/svg+xml", "application/xhtml+xml"):
+            resp = media_console["client"].get(
+                "/v1/media", params={"key": media_console["ref"].key, "mime": active}
+            )
+            assert resp.status_code == 200, active
+            assert resp.headers["content-disposition"] == "attachment", active
+            assert resp.headers["content-type"].startswith("application/octet-stream")
+
+    def test_passive_mimes_still_render_inline(self, media_console):
+        media_console["as_admin"]()
+        for passive in ("image/png", "application/pdf", "text/plain"):
+            resp = media_console["client"].get(
+                "/v1/media", params={"key": media_console["ref"].key, "mime": passive}
+            )
+            assert resp.headers["content-disposition"] == "inline", passive
+            assert resp.headers["content-type"].startswith(passive), passive

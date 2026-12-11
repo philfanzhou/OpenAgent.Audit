@@ -28,6 +28,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import logging
 import re
 from collections.abc import Callable, Iterable
 from typing import Any
@@ -61,7 +62,16 @@ _PROTOBUF_CONTENT_TYPES = (
 
 
 class GatewayPayloadError(ValueError):
-    """The request body is not a decodable OTLP export payload."""
+    """The request body is not a decodable OTLP export payload.
+
+    ``user_message`` is the operator-facing text returned to the caller; it is
+    the raise-site message unless the message embeds parser/exception
+    internals, in which case a curated replacement must be passed.
+    """
+
+    def __init__(self, message: str, *, user_message: str | None = None) -> None:
+        super().__init__(message)
+        self.user_message = user_message if user_message is not None else message
 
 # Attribute keys that are known to carry identifiers, not free-form text.
 # These are NOT masked even when their key starts with a content prefix
@@ -681,7 +691,12 @@ def _decode_protobuf(message: bytes) -> JsonDict:
     try:
         request.ParseFromString(message)
     except Exception as exc:
-        raise GatewayPayloadError(f"无法解析 OTLP/Protobuf 请求体: {exc}") from exc
+        # Parser internals stay server-side; the caller gets a fixed hint.
+        logging.getLogger(__name__).warning("OTLP/Protobuf parse failed: %s", exc)
+        raise GatewayPayloadError(
+            "无法解析 OTLP/Protobuf 请求体",
+            user_message="无法解析 OTLP/Protobuf 请求体（原因见服务端日志）",
+        ) from exc
 
     payload = MessageToDict(
         request,

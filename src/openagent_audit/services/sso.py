@@ -26,6 +26,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import secrets
 from dataclasses import dataclass, field
 from urllib.parse import urlencode
@@ -34,6 +35,8 @@ from authlib.integrations.httpx_client import AsyncOAuth2Client
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
 from openagent_audit.config import Settings
+
+logger = logging.getLogger(__name__)
 
 
 class SsoError(Exception):
@@ -157,6 +160,14 @@ class SsoClient:
         configured = self._settings.sso_redirect_uri
         if configured:
             return configured
+        # base_url comes from the request Host header: behind a proxy or with
+        # a forged Host the authorization redirect can land on the wrong
+        # origin. PKCE keeps the code unexchangeable, but an explicit
+        # AUDIT_SSO_REDIRECT_URI is the supported deployment.
+        logger.warning(
+            "AUDIT_SSO_REDIRECT_URI 未配置，SSO 回调地址将从请求 Host 头推导；"
+            "生产/内网部署建议显式配置固定回调地址。"
+        )
         return base_url.rstrip("/") + "/ui/login/sso/callback"
 
     async def authorization_url(

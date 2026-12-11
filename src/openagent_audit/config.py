@@ -239,10 +239,23 @@ class Settings:
     @staticmethod
     def from_env(env: Mapping[str, str] | None = None) -> Settings:
         e = os.environ if env is None else env
+        _env = e.get("AUDIT_ENV", "dev")
+        _service_token = e.get("AUDIT_SERVICE_TOKEN", "dev-service-token")
+        # decrypt-svc accepts this bearer token for every plaintext release.
+        # Outside dev/local an unset or well-known default token must not
+        # silently deploy: the whole masking model collapses if anyone can
+        # forge the service call.
+        if _env not in ("dev", "local") and (
+            not _service_token or _service_token == "dev-service-token"
+        ):
+            raise ValueError(
+                "AUDIT_ENV 不是 dev/local 时必须显式设置 AUDIT_SERVICE_TOKEN"
+                "（openssl rand -hex 32），不能为空或使用开发默认值。"
+            )
         return Settings(
-            env=e.get("AUDIT_ENV", "dev"),
+            env=_env,
             audit_db_url=e.get("AUDIT_DB_URL", "sqlite:///./data/audit.db"),
-            service_token=e.get("AUDIT_SERVICE_TOKEN", "dev-service-token"),
+            service_token=_service_token,
             users=_parse_users(e.get("AUDIT_USERS", "")),
             auth_provider=e.get("AUDIT_AUTH_PROVIDER", "static"),
             auth_introspect_url=e.get("AUDIT_AUTH_INTROSPECT_URL", ""),

@@ -22,11 +22,13 @@ and the ciphertext vault are shared with the Python agent path.
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+import anyio
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
@@ -196,9 +198,9 @@ def _forward_via_httpx(settings: Settings, payload: bytes) -> None:
                 )
             if resp.status_code < 300:
                 return
-            last_error = RuntimeError(
-                f"langfuse responded {resp.status_code}: {resp.text[:200]}"
-            )
+            # The message surfaces in /internal/metrics: status code only,
+            # never the upstream body (it can echo internal endpoints).
+            last_error = RuntimeError(f"langfuse responded {resp.status_code}")
         except Exception as exc:
             last_error = exc
         if attempt < 2:
@@ -299,8 +301,11 @@ def create_gateway_app(deps: GatewayDeps | None = None) -> FastAPI:
             )
         except GatewayPayloadError as exc:
             counters.record_batch_rejected()
+            # Full reason (incl. parser internals) goes to the server log;
+            # the response carries only the curated operator hint.
+            logging.getLogger(__name__).warning("OTLP body rejected: %s", exc)
             return JSONResponse(
-                {"detail": f"请求体无法解析为 OTLP: {exc}"}, status_code=400
+                {"detail": f"请求体无法解析为 OTLP: {exc.user_message}"}, status_code=400
             )
 
         spans = list(iter_spans(payload))
@@ -382,7 +387,13 @@ def create_gateway_app(deps: GatewayDeps | None = None) -> FastAPI:
                 },
                 status_code=413,
             )
-        return _ingest(request, body, "http")
+        # _ingest is fully synchronous (PII pipeline, AES-GCM sealing, object
+        # store uploads, and a blocking httpx forward with retries). Running
+        # it inline would stall the event loop — healthz, metrics and other
+        # agents' exports — for the whole batch, so it runs in the threadpool.
+        return await anyio.to_thread.run_sync(
+            lambda: _ingest(request, body, "http")
+        )
 
     for route in (
         "/v1/traces",

@@ -219,6 +219,12 @@ class SQLiteAuditDatabase:
     ) -> AuditEntry:
         detail = dict(detail or {})
         with self._lock, self._connect() as conn:
+            # The chain is read-then-write: the in-process lock only guards
+            # threads, so another worker process could read the same
+            # prev_hash and fork the chain. BEGIN IMMEDIATE takes the write
+            # lock before the read, serialising appenders across processes.
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
             last = conn.execute(
                 "SELECT entry_hash FROM audit_log ORDER BY seq DESC LIMIT 1"
             ).fetchone()
