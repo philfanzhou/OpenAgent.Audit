@@ -25,6 +25,7 @@ import secrets
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import quote, unquote
 
 import httpx
 from fastapi import FastAPI, Form, HTTPException, Request
@@ -59,6 +60,7 @@ from openagent_audit.services.auth import (
     AuthenticationError,
     AuthorizationError,
     IdentityResolver,
+    LoginThrottle,
     Principal,
     SessionStore,
     check,
@@ -89,6 +91,20 @@ _IDENTITY_COOKIE = "openagent_audit_identity"
 _SSO_STATE_COOKIE = "openagent_audit_sso_state"
 # Secret for signing that cookie; generated per deployment.
 _SSO_STATE_SECRET_ENV = "AUDIT_SSO_STATE_SECRET"
+# Attachment mimes that may render inline in the console. The mime arrives
+# from the untrusted attachment marker in the trace, so everything else is
+# downloaded as a byte stream: active content (HTML/SVG/JS) must never be
+# served inline in the console origin with the admin session attached.
+_MEDIA_INLINE_MIME_TYPES = frozenset({
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/bmp",
+    "application/pdf",
+    "text/plain",
+    "text/csv",
+})
 
 # Timestamp format used for every human-readable timestamp in the console.
 _TS_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -126,6 +142,8 @@ class AppContainer:
     sso: SsoClient | None = None
     # Display timezone: entries are stored in UTC and rendered in this zone.
     display_tz: object = field(default_factory=lambda: UTC)
+    # Brute-force guard for the password-backed login paths.
+    login_throttle: LoginThrottle = field(default_factory=LoginThrottle)
 
 
 def build_container(settings: Settings) -> AppContainer:
@@ -422,7 +440,10 @@ def create_audit_app(container: AppContainer) -> FastAPI:
         header = request.headers.get("authorization", "")
         token = header[7:].strip() if header[:7].lower() == "bearer " else None
         if token is None:
-            token = request.cookies.get(_IDENTITY_COOKIE)
+            stored = request.cookies.get(_IDENTITY_COOKIE)
+            # Written percent-encoded (see the login handler); decoding here
+            # keeps the raw bytes out of the cookie jar.
+            token = unquote(stored) if stored else None
         return container.identities.resolve(token)
 
     def require(request: Request, permission: str) -> Principal:
@@ -554,6 +575,29 @@ def create_audit_app(container: AppContainer) -> FastAPI:
             )
             raise HTTPException(status_code=429, detail=_cooldown_message(waiting))
 
+        # Failure throttle: the cooldown above only arms after a successful
+        # admin session, so wrong passwords could otherwise be retried
+        # indefinitely on this endpoint.
+        akey = f"admin:{session.principal.username}"
+        throttled = container.login_throttle.retry_after(akey)
+        if throttled > 0:
+            container.audit.append(
+                actor=session.principal.username,
+                role=session.principal.role,
+                action="ADMIN_LOGIN_BLOCKED",
+                object_type="admin",
+                object_id=settings.admin_username,
+                detail={
+                    "session_user": session.principal.username,
+                    "retry_after_seconds": throttled,
+                    "reason": "failure_throttle",
+                },
+            )
+            raise HTTPException(
+                status_code=429,
+                detail=f"管理员密码错误次数过多，请 {int(throttled) + 1} 秒后再试。",
+            )
+
         # 管理账号由服务端配置（AUDIT_ADMIN_USERNAME）固定，客户端只需提供密码；
         # 此前前端误传企业账号用户名，导致密码正确也永远校验失败。
         # The server validates the configured administrator account and
@@ -561,6 +605,7 @@ def create_audit_app(container: AppContainer) -> FastAPI:
         # signed-in user's name there), so record the account that was
         # actually checked rather than a misleading "attempted" name.
         if not _admin_credentials_match(settings, settings.admin_username, body.password):
+            container.login_throttle.record_failure(akey)
             container.audit.append(
                 actor=session.principal.username,
                 role=session.principal.role,
@@ -571,6 +616,7 @@ def create_audit_app(container: AppContainer) -> FastAPI:
             )
             raise AuthenticationError("管理员账号或密码错误。")
 
+        container.login_throttle.record_success(akey)
         upgraded = container.sessions.grant_admin(session_token)  # type: ignore[arg-type]
         if upgraded is None:
             if session.principal.ephemeral:
@@ -810,6 +856,11 @@ def create_audit_app(container: AppContainer) -> FastAPI:
         principal = require(request, "reveal")
         if not re.fullmatch(r"[A-Za-z0-9/._+-]{1,127}", mime or ""):
             raise HTTPException(status_code=422, detail="附件类型无效。")
+        # The mime comes from the untrusted attachment marker in the trace.
+        # Only passive content may render inline; anything else (text/html,
+        # SVG, …) is downloaded instead so it never executes in the console
+        # origin with the admin session cookie.
+        inline_mime = mime in _MEDIA_INLINE_MIME_TYPES
         try:
             plaintext = container.reveal.reveal_media(
                 key,
@@ -821,9 +872,9 @@ def create_audit_app(container: AppContainer) -> FastAPI:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
         return Response(
             content=plaintext,
-            media_type=mime,
+            media_type=mime if inline_mime else "application/octet-stream",
             headers={
-                "Content-Disposition": "inline",
+                "Content-Disposition": "inline" if inline_mime else "attachment",
                 # Never let a browser treat decrypted bytes as active content.
                 "X-Content-Type-Options": "nosniff",
                 "Cache-Control": "no-store",
@@ -876,9 +927,20 @@ def create_audit_app(container: AppContainer) -> FastAPI:
         """测试账号登录（JSON）：与 /ui/login 的本地账号路径共用逻辑。"""
         principal: Principal | None = None
         if body.username.strip():
+            tkey = f"test:{body.username.strip()}"
+            waiting = container.login_throttle.retry_after(tkey)
+            if waiting > 0:
+                raise HTTPException(
+                    status_code=429,
+                    detail=f"尝试次数过多，请 {int(waiting) + 1} 秒后再试。",
+                )
             principal = container.identities.resolve_test_account(
                 body.username.strip(), body.password
             )
+            if principal is None:
+                container.login_throttle.record_failure(tkey)
+            else:
+                container.login_throttle.record_success(tkey)
         if principal is None:
             if not settings.test_username or not settings.test_password:
                 raise HTTPException(
@@ -1078,9 +1140,26 @@ def create_audit_app(container: AppContainer) -> FastAPI:
             via = settings.auth_provider
 
         if principal is None and username.strip():
+            # Brute-force guard: without it the test password can be guessed
+            # indefinitely (and each miss appends an audit entry).
+            tkey = f"test:{username.strip()}"
+            waiting = container.login_throttle.retry_after(tkey)
+            if waiting > 0:
+                return render(
+                    request,
+                    "login.html",
+                    error=f"尝试次数过多，请 {int(waiting) + 1} 秒后再试。",
+                    test_username=settings.test_username,
+                    show_test_login=True,
+                    sso_enabled=bool(container.sso and container.sso.is_enabled()),
+                    status_code=429,
+                )
             principal = container.identities.resolve_test_account(username.strip(), password)
             if principal is not None:
                 via = "test-account"
+                container.login_throttle.record_success(tkey)
+            else:
+                container.login_throttle.record_failure(tkey)
 
         if principal is None:
             if username.strip() and not password:
@@ -1120,8 +1199,15 @@ def create_audit_app(container: AppContainer) -> FastAPI:
         response = RedirectResponse("/ui/sessions", status_code=302)
         response.set_cookie(_SESSION_COOKIE, session.token, **secure)
         if token.strip():
-            # Kept so API clients can reuse the same browser session.
-            response.set_cookie(_IDENTITY_COOKIE, token.strip(), **secure)
+            # Kept so API clients can reuse the same browser session. The
+            # form value is percent-encoded before it becomes a cookie value:
+            # no raw user bytes (CR/LF, separators) can reach the Set-Cookie
+            # line, and the charset is limited on top of that.
+            response.set_cookie(
+                _IDENTITY_COOKIE,
+                quote(token.strip(), safe=""),
+                **secure,
+            )
         return response
 
     @app.post("/ui/logout")
@@ -1167,7 +1253,35 @@ def create_audit_app(container: AppContainer) -> FastAPI:
                 status_code=429,
             )
 
+        # Failure throttle keyed on the session user: the cooldown above only
+        # arms after a successful admin session, so without this a wrong
+        # password could be retried indefinitely.
+        akey = f"admin:{session.principal.username}"
+        throttled = container.login_throttle.retry_after(akey)
+        if throttled > 0:
+            container.audit.append(
+                actor=session.principal.username,
+                role=session.principal.role,
+                action="ADMIN_LOGIN_BLOCKED",
+                object_type="admin",
+                object_id=username[:200],
+                detail={
+                    "session_user": session.principal.username,
+                    "retry_after_seconds": throttled,
+                    "reason": "failure_throttle",
+                },
+            )
+            return render(
+                request,
+                "admin_login.html",
+                error=f"管理员密码错误次数过多，请 {int(throttled) + 1} 秒后再试。",
+                session_user=session.principal.username,
+                wait_seconds=throttled,
+                status_code=429,
+            )
+
         if not _admin_credentials_match(settings, username, password):
+            container.login_throttle.record_failure(akey)
             container.audit.append(
                 actor=session.principal.username,
                 role=session.principal.role,
@@ -1184,6 +1298,7 @@ def create_audit_app(container: AppContainer) -> FastAPI:
                 status_code=401,
             )
 
+        container.login_throttle.record_success(akey)
         upgraded = container.sessions.grant_admin(session_token)  # type: ignore[arg-type]
         if upgraded is None:
             if session.principal.ephemeral:
@@ -1252,6 +1367,10 @@ def create_audit_app(container: AppContainer) -> FastAPI:
 
     @app.get("/ui/sessions/{session_id}", response_class=HTMLResponse)
     def ui_session_detail_redirect(session_id: str):
+        # The id lands verbatim in the Location header: only plain ids are
+        # forwarded so a crafted path segment cannot steer the redirect.
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", session_id):
+            return RedirectResponse("/ui/sessions", status_code=302)
         return RedirectResponse(f"/sessions/{session_id}", status_code=302)
 
     @app.get("/ui/audit-log", response_class=HTMLResponse)
@@ -1302,8 +1421,13 @@ def create_audit_app(container: AppContainer) -> FastAPI:
         # 真实构建产物（JS/CSS/字体）按原路径返回；仅路由路径回落 index.html。
         # 顺序不能反：把 HTML 当 JS 模块返回会被浏览器拒绝，页面一片空白。
         base = spa_index.parent.resolve()
+        # Plain startswith(str(base)) would also pass a sibling directory that
+        # merely shares the prefix (dist-evil); is_relative_to pins the check
+        # to the dist tree itself, and no traversal segment is accepted.
+        if ".." in Path(full_path).parts:
+            return FileResponse(spa_index)
         candidate = (base / full_path).resolve()
-        if candidate.is_file() and str(candidate).startswith(str(base)):
+        if candidate.is_file() and candidate.is_relative_to(base):
             return FileResponse(candidate)
         return FileResponse(spa_index)
 

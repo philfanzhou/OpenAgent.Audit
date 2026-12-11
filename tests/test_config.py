@@ -47,6 +47,7 @@ def test_gateway_defaults_match_direct_settings_and_environment():
 def test_env_overrides():
     s = Settings.from_env({
         "AUDIT_ENV": "production",
+        "AUDIT_SERVICE_TOKEN": "real-token-1",
         "AUDIT_DECRYPT_SVC_URL": "http://decrypt:8101",
         "LOKI_URL": "http://loki:3100",
         "AUDIT_TRACE_RETENTION_DAYS": "180",
@@ -57,6 +58,16 @@ def test_env_overrides():
     assert s.loki_url == "http://loki:3100"
     assert s.trace_retention_days == 180
     assert s.reveal_ttl_minutes == 5
+
+
+def test_production_env_rejects_default_service_token():
+    with pytest.raises(ValueError, match="AUDIT_SERVICE_TOKEN"):
+        Settings.from_env({"AUDIT_ENV": "production"})
+    with pytest.raises(ValueError, match="AUDIT_SERVICE_TOKEN"):
+        Settings.from_env({"AUDIT_ENV": "production", "AUDIT_SERVICE_TOKEN": ""})
+    # dev and local keep the default for convenience.
+    assert Settings.from_env({"AUDIT_ENV": "dev"}).service_token == "dev-service-token"
+    assert Settings.from_env({"AUDIT_ENV": "local"}).service_token == "dev-service-token"
 
 
 def test_sqlite_path_resolution(tmp_path):

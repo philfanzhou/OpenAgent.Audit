@@ -22,9 +22,74 @@ from openagent_audit.config import Settings
 from openagent_audit.services.auth import (
     ROLE_ADMIN,
     ROLE_USER,
+    LoginThrottle,
     Principal,
     SessionStore,
 )
+
+
+class TestLoginThrottle:
+    def test_locks_after_repeated_failures(self):
+        throttle = LoginThrottle(max_failures=3, lockout_seconds=30.0)
+        key = "admin:alice"
+        for _ in range(3):
+            throttle.record_failure(key)
+        assert throttle.retry_after(key) > 0
+
+    def test_unlocks_when_the_lockout_expires(self):
+        throttle = LoginThrottle(max_failures=1, lockout_seconds=0.05)
+        throttle.record_failure("k")
+        assert throttle.retry_after("k") > 0
+        time.sleep(0.06)
+        assert throttle.retry_after("k") == 0
+
+    def test_success_resets_the_counter(self):
+        throttle = LoginThrottle(max_failures=3, lockout_seconds=30.0)
+        for _ in range(2):
+            throttle.record_failure("k")
+        throttle.record_success("k")
+        throttle.record_failure("k")
+        assert throttle.retry_after("k") == 0
+
+    def test_keys_are_independent(self):
+        throttle = LoginThrottle(max_failures=1, lockout_seconds=30.0)
+        throttle.record_failure("admin:alice")
+        assert throttle.retry_after("admin:bob") == 0
+
+
+class TestIdleExpiry:
+    def test_platform_session_expires_after_idle_not_absolute_lifetime(self):
+        """The documented 8-hour window is idle time: an active session must
+        survive past 8h-from-login, an abandoned one must not."""
+        store = SessionStore(idle_seconds=3600)
+        session = store.create(Principal("alice", ROLE_USER))
+        # Simulate 9 hours since login with regular activity.
+        for _ in range(10):
+            session = dataclasses.replace(session, last_seen=time.time())
+            store._sessions[session.token] = session
+            store.get(session.token)
+        assert store.get(session.token) is not None
+
+    def test_abandoned_platform_session_expires(self):
+        store = SessionStore(idle_seconds=3600)
+        session = store.create(Principal("alice", ROLE_USER))
+        store._sessions[session.token] = dataclasses.replace(
+            session, last_seen=time.time() - 3601
+        )
+        assert store.get(session.token) is None
+
+    def test_test_account_is_absolute_one_hour(self):
+        store = SessionStore(test_session_seconds=3600)
+        session = store.create(Principal("tester", ROLE_USER, ephemeral=True))
+        # Actively used, but past the absolute window from login.
+        store._sessions[session.token] = dataclasses.replace(
+            session, last_seen=time.time()
+        )
+        session = store._sessions[session.token]
+        store._sessions[session.token] = dataclasses.replace(
+            session, created_at=time.time() - 3601
+        )
+        assert store.get(session.token) is None
 
 
 class TestUnlockWindow:

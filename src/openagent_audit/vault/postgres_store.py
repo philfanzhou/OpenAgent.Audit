@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 
 from openagent_audit.vault.hashchain import GENESIS_HASH, canonical_entry, entry_hash
 from openagent_audit.vault.models import (
@@ -31,7 +31,9 @@ class PostgresAuditDatabase:
                 "psycopg is not installed; pip install 'openagent-audit[postgres]'"
             ) from exc
         self._dsn = dsn
-        self._now = now or (lambda: datetime.now().astimezone())
+        # UTC timestamps: the hash chain canonicalises ts.isoformat(), so the
+        # value written and the value read back must render identically.
+        self._now = now or (lambda: datetime.now(UTC))
         if verify_schema:
             # Schema and grants are created by deploy/10_audit_schema.sql at
             # provisioning time. Application roles have no CREATE privilege,
@@ -42,7 +44,13 @@ class PostgresAuditDatabase:
     def _connect(self):
         import psycopg
 
-        return psycopg.connect(self._dsn)
+        conn = psycopg.connect(self._dsn)
+        # The hash chain hashes ts.isoformat() of a UTC-aware datetime. If the
+        # server's TimeZone is not UTC, psycopg hands back timestamptz values
+        # in that zone and verify_chain() would re-hash a different canonical
+        # string, reporting the very first entry as tampered.
+        conn.execute("SET TimeZone = 'UTC'")
+        return conn
 
     def _verify_schema(self) -> None:
         """Fail fast when the database has not been provisioned.
