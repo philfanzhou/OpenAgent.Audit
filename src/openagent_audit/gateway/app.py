@@ -50,7 +50,6 @@ from openagent_audit.pii.masking import MaskingPipeline, VaultWriter
 from openagent_audit.tls import httpx_tls_kwargs
 from openagent_audit.tracing.drop_monitor import DropMonitor
 
-
 # Retry policy for forwarding a masked batch to Langfuse.
 _FORWARD_MAX_ATTEMPTS = 3
 _FORWARD_TIMEOUT_SECONDS = 10.0
