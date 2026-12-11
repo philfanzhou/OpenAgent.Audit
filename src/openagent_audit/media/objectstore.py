@@ -9,7 +9,7 @@ encrypts before this layer is involved.
 from __future__ import annotations
 
 import re
-from datetime import UTC
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Protocol
 
@@ -97,8 +97,6 @@ class S3ObjectStore:
         validate_key(key)
         extra: dict = {}
         if retention_days is not None:
-            from datetime import datetime, timedelta
-
             until = datetime.now(UTC) + timedelta(days=retention_days)
             extra["ObjectLockMode"] = "COMPLIANCE"
             extra["ObjectLockRetainUntilDate"] = until
