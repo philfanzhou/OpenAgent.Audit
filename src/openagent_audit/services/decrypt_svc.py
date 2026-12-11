@@ -21,6 +21,7 @@ token and refuses anything that does not name an administrator.
 from __future__ import annotations
 
 import base64
+import hmac
 from datetime import UTC, datetime
 from typing import Protocol
 
@@ -79,8 +80,6 @@ def build_deps(settings: Settings) -> DecryptServiceDeps:
 
 
 def _check_service_token(request: Request, token: str) -> None:
-    import hmac
-
     header = request.headers.get("Authorization", "")
     if not hmac.compare_digest(header, f"Bearer {token}"):
         raise HTTPException(status_code=401, detail="服务令牌无效")
