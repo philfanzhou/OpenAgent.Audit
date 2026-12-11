@@ -126,6 +126,11 @@ def is_valid_luhn(number: str) -> bool:
 _SEP = r"[- \u00a0]?"  # optional single separator inside digit runs
 
 
+def _is_run_char(ch: str) -> bool:
+    """True for digits and the separators a phone-number run may contain."""
+    return ch.isdigit() or ch in "- \u00a0"
+
+
 def _phone_recognizer(text: str) -> list[Span]:
     """Detect 11-digit mainland mobile numbers.
 
@@ -166,14 +171,11 @@ def _phone_recognizer(text: str) -> list[Span]:
         # Walk the surrounding *number run*, treating the same separators the
         # pattern allows as part of the run (so "138-1234-5678" is one run,
         # while "138 1234 5678," still ends at the comma).
-        def is_run_char(ch: str) -> bool:
-            return ch.isdigit() or ch in "- \u00a0"
-
         run_start = start
-        while run_start > 0 and is_run_char(normalized[run_start - 1]):
+        while run_start > 0 and _is_run_char(normalized[run_start - 1]):
             run_start -= 1
         run_end = end
-        while run_end < len(normalized) and is_run_char(normalized[run_end]):
+        while run_end < len(normalized) and _is_run_char(normalized[run_end]):
             run_end += 1
         run_len = len(digits_only(normalized[run_start:run_end]))
 
@@ -187,6 +189,18 @@ def _phone_recognizer(text: str) -> list[Span]:
         if explained:
             out.append(Span(start, end, "PHONE_NUMBER", 0.95, text[start:end]))
     return out
+
+
+_ID_CARD_TIGHT_RE = re.compile(
+    r"(?<![0-9Xx])"
+    r"(?:\d{1,4}[\- \u00a0]?){4,6}\d[\dXx]"
+    r"(?![0-9Xx])"
+)
+_ID_CARD_LOOSE_RE = re.compile(
+    r"(?<![0-9Xx])"           # left boundary: not a digit/X/x
+    r"[\dXx](?:[\d\- \u00a0Xx]{16,44})"  # body with separators
+    r"(?![0-9Xx])"            # right boundary
+)
 
 
 def _id_card_recognizer(text: str) -> list[Span]:
@@ -203,18 +217,8 @@ def _id_card_recognizer(text: str) -> list[Span]:
     # arbitrary separators would merge neighbouring candidates, so we first
     # match a tight run (digits + at most one separator every few digits) and
     # fall back to the looser pattern only when the tight one produces nothing.
-    _tight = re.compile(
-        r"(?<![0-9Xx])"
-        r"(?:\d{1,4}[\- \u00a0]?){4,6}\d[\dXx]"
-        r"(?![0-9Xx])"
-    )
-    _loose = re.compile(
-        r"(?<![0-9Xx])"           # left boundary: not a digit/X/x
-        r"[\dXx](?:[\d\- \u00a0Xx]{16,44})"  # body with separators
-        r"(?![0-9Xx])"            # right boundary
-    )
     seen: set[tuple[int, int]] = set()
-    for pattern in (_tight, _loose):
+    for pattern in (_ID_CARD_TIGHT_RE, _ID_CARD_LOOSE_RE):
         for m in pattern.finditer(normalized):
             raw = m.group(0)
             key = (m.start(), m.end())
