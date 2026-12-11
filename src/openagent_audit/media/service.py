@@ -99,10 +99,8 @@ class MediaService:
                     new_parts.append(part)
             return {**message, "content": new_parts}
         if isinstance(content, str):
-            match = _DATA_URI_RE.match(content)
-            if match:
-                payload = base64.b64decode(content[match.end():])
-                ref = self.encrypt_and_upload(payload, match.group("mime"))
+            ref = self._encrypt_data_uri(content)
+            if ref is not None:
                 refs.append(ref)
                 return {
                     **message,
@@ -111,13 +109,19 @@ class MediaService:
                 }
         return message
 
+    def _encrypt_data_uri(self, text: str) -> MediaReference | None:
+        """Encrypt + upload a base64 data URI; ``None`` when it is not one."""
+        match = _DATA_URI_RE.match(text)
+        if not match:
+            return None
+        payload = base64.b64decode(text[match.end():])
+        return self.encrypt_and_upload(payload, match.group("mime"))
+
     def _rewrite_image_url(self, part: dict) -> tuple[dict, MediaReference | None]:
         url = (part.get("image_url") or {}).get("url", "")
-        match = _DATA_URI_RE.match(url)
-        if not match:
+        ref = self._encrypt_data_uri(url)
+        if ref is None:
             return part, None
-        payload = base64.b64decode(url[match.end():])
-        ref = self.encrypt_and_upload(payload, match.group("mime"))
         rewritten = {
             **part,
             "image_url": {"url": ref.url},
