@@ -28,6 +28,13 @@ _AUDIT_SELECT = (
     "prev_hash, entry_hash FROM audit_log"
 )
 
+# Free-text filter shared by the restore-request listing and counting queries.
+# Five placeholders, in the order the caller binds them.
+_RESTORE_LIKE_CLAUSE = (
+    "(object_id LIKE %s OR reason LIKE %s OR requested_by LIKE %s"
+    " OR approver LIKE %s OR id LIKE %s)"
+)
+
 
 def _audit_entries(rows) -> list[AuditEntry]:
     """Map audit_log rows (see _AUDIT_SELECT) into audit entries."""
@@ -423,10 +430,7 @@ class PostgresAuditDatabase:
             clauses.append("status = %s")
             params.append(status.value)
         if q:
-            clauses.append(
-                "(object_id LIKE %s OR reason LIKE %s OR requested_by LIKE %s"
-                " OR approver LIKE %s OR id LIKE %s)"
-            )
+            clauses.append(_RESTORE_LIKE_CLAUSE)
             like = f"%{q}%"
             params += [like, like, like, like, like]
         if clauses:
@@ -457,10 +461,7 @@ class PostgresAuditDatabase:
             clauses.append("status = %s")
             params.append(status.value)
         if q:
-            clauses.append(
-                "(object_id LIKE %s OR reason LIKE %s OR requested_by LIKE %s"
-                " OR approver LIKE %s OR id LIKE %s)"
-            )
+            clauses.append(_RESTORE_LIKE_CLAUSE)
             like = f"%{q}%"
             params += [like, like, like, like, like]
         if clauses:

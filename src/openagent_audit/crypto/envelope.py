@@ -27,6 +27,9 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 _VERSION = 1
 _NONCE_BYTES = 12
 _DEK_BYTES = 32
+# The wrapped DEK length is stored in a 2-byte big-endian header field, so it
+# cannot exceed 0xFFFF -- the upper bound of ``struct.pack(">H", ...)``.
+_MAX_WRAPPED_LEN = 0xFFFF
 
 
 class EncryptionError(Exception):
@@ -106,7 +109,7 @@ class RsaEnvelopeCipher:
         dek = os.urandom(_DEK_BYTES)
         nonce = os.urandom(_NONCE_BYTES)
         wrapped = self._wrap_dek(dek)
-        if len(wrapped) > 0xFFFF:
+        if len(wrapped) > _MAX_WRAPPED_LEN:
             raise EncryptionError("wrapped DEK too large")
         ciphertext = AESGCM(dek).encrypt(nonce, raw, aad or None)
         payload = _build_envelope(wrapped, nonce, ciphertext)
@@ -156,7 +159,7 @@ class KmsEnvelopeCipher:
         dek = os.urandom(_DEK_BYTES)
         nonce = os.urandom(_NONCE_BYTES)
         wrapped = self._kms.encrypt(KeyId=self._key_id, Plaintext=dek)["CiphertextBlob"]
-        if len(wrapped) > 0xFFFF:
+        if len(wrapped) > _MAX_WRAPPED_LEN:
             raise EncryptionError("wrapped DEK too large")
         ciphertext = AESGCM(dek).encrypt(nonce, raw, aad or None)
         payload = _build_envelope(wrapped, nonce, ciphertext)
