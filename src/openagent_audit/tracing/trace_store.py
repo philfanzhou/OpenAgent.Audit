@@ -697,7 +697,7 @@ class LangfuseTraceStore:
         if not full and watermark is not None and base_index is not None:
             observations = self._v2_fetch_observations(
                 from_ts=watermark,
-                fields="core,basic,trace_context",
+                fields=self._V2_FIELDS_LIST,
                 page_size=100, max_pages=max_pages, stats=stats,
             )
             index = _copy_session_index(base_index)
@@ -713,7 +713,7 @@ class LangfuseTraceStore:
                 return index, watermark
         else:
             observations = self._v2_fetch_observations(
-                fields="core,basic,trace_context",
+                fields=self._V2_FIELDS_LIST,
                 page_size=100, max_pages=max_pages, stats=stats,
             )
             index = {}
@@ -802,7 +802,7 @@ class LangfuseTraceStore:
         """
         observations = self._v2_fetch_observations(
             from_ts=from_ts, to_ts=to_ts,
-            fields="core,basic,trace_context",
+            fields=self._V2_FIELDS_LIST,
             page_size=100, max_pages=max_pages,
         )
         index: dict[str, dict] = {}
