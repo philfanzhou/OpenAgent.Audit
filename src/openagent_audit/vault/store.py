@@ -11,7 +11,7 @@ import json
 import sqlite3
 import threading
 from collections.abc import Iterable, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -53,17 +53,14 @@ class SQLiteAuditDatabase:
     @contextmanager
     def _connect(self):
         if self._mem_conn is not None:
-            with self._mem_conn:
+            # All callers share this connection, including readers.
+            with self._lock, self._mem_conn:
                 yield self._mem_conn
             return
-        conn = sqlite3.connect(self._path, timeout=30)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
-        try:
+        with closing(sqlite3.connect(self._path, timeout=30)) as conn, conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON")
             yield conn
-            conn.commit()
-        finally:
-            conn.close()
 
     def init_schema(self) -> None:
         with self._lock, self._connect() as conn:
