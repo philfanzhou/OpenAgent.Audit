@@ -25,31 +25,43 @@ class DropMonitor:
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def record_batch_dropped(self, spans: int = 0) -> None:
+        """Record one dropped export batch.
+
+        ``spans`` is a retained-for-compatibility parameter and is
+        intentionally unused: drops are counted per batch, and callers do
+        not report the span count of a dropped batch.
+        """
         with self._lock:
             self.dropped_batches += 1
             self.hook_failures += 1
 
     def record_spans_patched(self, count: int) -> None:
+        """Add ``count`` successfully patched spans to the running total."""
         with self._lock:
             self.spans_patched += count
 
     def record_entities_masked(self, count: int) -> None:
+        """Add ``count`` masked entities to the running total."""
         with self._lock:
             self.entities_masked += count
 
     def record_vault_failure(self) -> None:
+        """Record one failed vault write."""
         with self._lock:
             self.vault_write_failures += 1
 
     def record_restore_revealed(self) -> None:
+        """Record one successfully revealed restore."""
         with self._lock:
             self.restores_revealed += 1
 
     def has_drops(self) -> bool:
+        """Return whether any batch or vault write was dropped."""
         with self._lock:
             return self.dropped_batches > 0 or self.vault_write_failures > 0
 
     def snapshot(self) -> dict[str, int]:
+        """Return a copy of the current counters."""
         with self._lock:
             return {
                 "dropped_batches": self.dropped_batches,

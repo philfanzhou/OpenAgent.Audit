@@ -26,6 +26,12 @@ def canonical_entry(
     object_id: str | None,
     detail: Mapping[str, Any],
 ) -> str:
+    """Render one audit entry as the canonical JSON string that gets hashed.
+
+    Keys are sorted and the separators are compact, so the same entry always
+    renders to the same string regardless of the order its fields were
+    supplied in.
+    """
     payload = {
         "actor": actor,
         "action": action,
@@ -39,6 +45,11 @@ def canonical_entry(
 
 
 def entry_hash(prev_hash: str, canonical: str) -> str:
+    """Hash the previous entry's hash together with the canonical entry.
+
+    Chaining the previous hash in is what makes a deleted or edited earlier
+    entry detectable when the chain is verified.
+    """
     return hashlib.sha256((prev_hash + canonical).encode("utf-8")).hexdigest()
 
 
