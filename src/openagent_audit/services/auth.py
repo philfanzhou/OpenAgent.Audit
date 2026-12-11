@@ -200,19 +200,30 @@ def check(principal: Principal | None, permission: str) -> Principal:
 
 _SCHEME = "pbkdf2_sha256"
 
+# Cost of one password hash. The KDF is deliberately slow, and the value is
+# written into the stored hash string, so raising it only affects new hashes.
+_PBKDF2_ITERATIONS = 210_000
+
+# Upper bound accepted for an iteration count parsed out of a stored hash
+# string, so a tampered value cannot ask for an unbounded amount of work.
+_MAX_PBKDF2_ITERATIONS = 10_000_000
+
+# Bytes of randomness per salt.
+_SALT_BYTES = 16
+
 
 def _hash_password(password: str, *, salt: bytes, iterations: int) -> bytes:
     return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
 
 
-def hash_admin_password(password: str, *, iterations: int = 210_000) -> str:
+def hash_admin_password(password: str, *, iterations: int = _PBKDF2_ITERATIONS) -> str:
     """Return a self-describing hash string suitable for AUDIT_ADMIN_PASSWORD_HASH.
 
     Format: ``pbkdf2_sha256$<iterations>$<salt-b64>$<hash-b64>``. Storing the
     hash instead of the password means a leaked environment file does not hand
     over decryption capability directly.
     """
-    salt = secrets.token_bytes(16)
+    salt = secrets.token_bytes(_SALT_BYTES)
     digest = _hash_password(password, salt=salt, iterations=iterations)
     import base64
 
@@ -241,7 +252,7 @@ def verify_password_hash(stored: str, password: str) -> bool:
         if scheme != _SCHEME:
             return False
         iterations = int(iterations_text)
-        if not 1 <= iterations <= 10_000_000:
+        if not 1 <= iterations <= _MAX_PBKDF2_ITERATIONS:
             return False
         salt = base64.b64decode(salt_b64)
         expected = base64.b64decode(digest_b64)
@@ -301,6 +312,13 @@ def _downgrade(session: Session) -> Session:
     )
 
 
+# Session lifetimes, in seconds.
+_ADMIN_UNLOCK_SECONDS = 30 * 60
+_ADMIN_COOLDOWN_SECONDS = 600
+_IDLE_SECONDS = 8 * 3600
+_TEST_SESSION_SECONDS = 3600
+
+
 class SessionStore:
     """In-memory session table.
 
@@ -313,10 +331,10 @@ class SessionStore:
     def __init__(
         self,
         *,
-        admin_unlock_seconds: int = 30 * 60,
-        admin_cooldown_seconds: int = 600,
-        idle_seconds: int = 8 * 3600,
-        test_session_seconds: int = 3600,
+        admin_unlock_seconds: int = _ADMIN_UNLOCK_SECONDS,
+        admin_cooldown_seconds: int = _ADMIN_COOLDOWN_SECONDS,
+        idle_seconds: int = _IDLE_SECONDS,
+        test_session_seconds: int = _TEST_SESSION_SECONDS,
     ) -> None:
         self._sessions: dict[str, Session] = {}
         self._lock = threading.Lock()

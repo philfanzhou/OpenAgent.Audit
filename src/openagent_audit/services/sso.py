@@ -66,13 +66,18 @@ class PkcePair:
     challenge: str
 
 
+# Entropy behind the PKCE code verifier. RFC 7636 asks for at least 256
+# bits; 48 bytes leaves a comfortable margin.
+_PKCE_VERIFIER_BYTES = 48
+
+
 def _b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
 def make_pkce_pair() -> PkcePair:
     """RFC 7636 verifier + S256 challenge."""
-    verifier = _b64url(secrets.token_bytes(48))
+    verifier = _b64url(secrets.token_bytes(_PKCE_VERIFIER_BYTES))
     challenge = _b64url(hashlib.sha256(verifier.encode("ascii")).digest())
     return PkcePair(verifier=verifier, challenge=challenge)
 
