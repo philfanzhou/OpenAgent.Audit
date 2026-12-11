@@ -16,9 +16,20 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from openagent_audit.services.audit_api import MAX_PAGES, MAX_VISIBLE, PAGE_SIZE
+from openagent_audit.timezone_display import zone_label
 from openagent_audit.tracing.trace_store import ObservationRecord, TraceRecord
 
 TZ8 = timezone(timedelta(hours=8))
+
+
+@pytest.mark.parametrize(("tz", "expected"), [
+    (timezone(timedelta(hours=-5), "EST"), "EST-05:00"),
+    (timezone(timedelta(hours=-3, minutes=-30)), "UTC-03:30"),
+    (timezone(timedelta(hours=-5), "UTC-5"), "UTC-05:00"),
+    (timezone(timedelta(hours=8), "Asia/Shanghai"), "Asia/Shanghai+08:00"),
+])
+def test_display_zone_label(tz, expected):
+    assert zone_label(tz) == expected
 
 
 @pytest.fixture()
@@ -187,14 +198,14 @@ class TestAuditLogSearch:
         """A local-time range must be interpreted locally, not as UTC."""
         self._seed(container, 30)  # 2026-11-01T00:00Z .. +29min
 
-        # 08:00-08:10 Beijing == 00:00-00:10 UTC -> the first 11 entries
+        # 08:00 inclusive to 08:10 exclusive in Beijing covers the first ten UTC entries.
         body = admin_client.get(
             "/v1/audit-log",
             params={"from_ts": "2026-11-01T08:00", "to_ts": "2026-11-01T08:10"},
         ).json()
 
         assert body["total"] == 10, body["total"]
-        assert body["display_zone_label"].startswith(("CST", "UTC+08"))
+        assert body["display_zone_label"].endswith("+08:00")
 
     def test_utc_range_would_differ(self, admin_client, container):
         """Guards the bug: summing UTC directly would select a different set."""
