@@ -39,7 +39,7 @@ import hmac
 import secrets
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 from openagent_audit.config import Settings, UserEntry
@@ -121,6 +121,57 @@ class AuthenticationError(Exception):
 
 class AuthorizationError(Exception):
     pass
+
+
+# How long a failed platform token lookup is remembered before the upstream
+# is consulted again.
+_NEGATIVE_CACHE_SECONDS = 5.0
+
+
+class LoginThrottle:
+    """In-process brute-force guard for password-backed logins.
+
+    The admin cooldown only arms after a *successful* admin session ends, and
+    PBKDF2 only slows each guess — without this, a failed password can be
+    retried indefinitely (and every attempt appends an audit entry, an easy
+    log-flooding vector). After ``max_failures`` consecutive failures the key
+    is locked for ``lockout_seconds`` (doubling per further failure, capped).
+
+    Per-process state: correct for the single-worker deployment the audit
+    services run in (uvicorn default); document multi-worker deployments as
+    needing one process per shared store.
+    """
+
+    def __init__(self, *, max_failures: int = 5, lockout_seconds: float = 30.0) -> None:
+        self._max_failures = max_failures
+        self._base_lockout = lockout_seconds
+        self._lock = threading.Lock()
+        self._failures: dict[str, tuple[int, float]] = {}
+
+    def _locked_until(self, failures: int, now: float) -> float:
+        if failures < self._max_failures:
+            return 0.0
+        return now + min(
+            self._base_lockout * (2 ** (failures - self._max_failures)), 900.0
+        )
+
+    def retry_after(self, key: str) -> float:
+        """Seconds the key must still wait, 0 when login may be attempted."""
+        with self._lock:
+            failures, locked_until = self._failures.get(key, (0, 0.0))
+            remaining = locked_until - time.monotonic()
+            return remaining if remaining > 0 else 0.0
+
+    def record_failure(self, key: str) -> None:
+        now = time.monotonic()
+        with self._lock:
+            failures, _ = self._failures.get(key, (0, 0.0))
+            failures += 1
+            self._failures[key] = (failures, self._locked_until(failures, now))
+
+    def record_success(self, key: str) -> None:
+        with self._lock:
+            self._failures.pop(key, None)
 
 
 def check(principal: Principal | None, permission: str) -> Principal:
@@ -213,6 +264,9 @@ class Session:
     principal: Principal
     created_at: float
     admin_until: float | None = None
+    # Monotonic last-use marker: platform sessions expire after the idle
+    # window without a request, not a fixed lifetime from login.
+    last_seen: float = 0.0
 
     def is_admin_unlocked(self, now: float | None = None) -> bool:
         if self.admin_until is None:
@@ -243,6 +297,7 @@ def _downgrade(session: Session) -> Session:
             ephemeral=session.principal.ephemeral,
         ),
         created_at=session.created_at,
+        last_seen=session.last_seen,
     )
 
 
@@ -287,7 +342,10 @@ class SessionStore:
 
     def create(self, principal: Principal) -> Session:
         token = secrets.token_urlsafe(32)
-        session = Session(token=token, principal=principal, created_at=time.time())
+        now = time.time()
+        session = Session(
+            token=token, principal=principal, created_at=now, last_seen=now
+        )
         with self._lock:
             self._sessions[token] = session
         return session
@@ -310,6 +368,11 @@ class SessionStore:
                 del self._sessions[token]
                 return None
 
+            # Refresh the idle marker on use: platform sessions measure
+            # inactivity from the last request, not from login.
+            session = replace(session, last_seen=now)
+            self._sessions[token] = session
+
             if session.admin_until is not None and now >= session.admin_until:
                 # Unlock just expired: fall back to an ordinary user and start
                 # the cooldown for this account.
@@ -322,15 +385,15 @@ class SessionStore:
     def _is_expired(self, session: Session) -> bool:
         """Lifetime check.
 
-        The local test account lives exactly one hour; platform-identity
-        sessions use the idle window. A restart clears everything regardless.
+        The local test account lives exactly one hour from login; platform
+        sessions expire after the idle window measured from the last request
+        (``last_seen`` is refreshed on every access). A restart clears
+        everything regardless.
         """
-        lifetime = (
-            self._test_session_seconds
-            if session.principal.ephemeral
-            else self._idle_seconds
-        )
-        return time.time() - session.created_at > lifetime
+        if session.principal.ephemeral:
+            return time.time() - session.created_at > self._test_session_seconds
+        reference = session.last_seen or session.created_at
+        return time.time() - reference > self._idle_seconds
 
     def admin_cooldown_remaining(self, username: str) -> int:
         """Seconds this account must still wait before it may unlock again."""
@@ -377,6 +440,7 @@ class SessionStore:
                     via_admin_login=True,
                 ),
                 created_at=session.created_at,
+                last_seen=session.last_seen or time.time(),
                 admin_until=time.time() + self._admin_unlock_seconds,
             )
             self._sessions[token] = upgraded
@@ -463,7 +527,10 @@ class IdentityResolver:
         self._settings = settings
         self._client = client
         self._by_token = {u.token: u for u in settings.users}
-        self._cache: dict[str, tuple[float, str]] = {}
+        # token -> (expires_at, username); username=None marks a cached
+        # negative lookup so bogus tokens do not hammer the platform.
+        self._cache: dict[str, tuple[float, str | None]] = {}
+        self._own_client = None
         self._lock = threading.Lock()
 
     def resolve(self, token: str | None) -> Principal | None:
@@ -507,28 +574,40 @@ class IdentityResolver:
         with self._lock:
             cached = self._cache.get(token)
             if cached is not None and cached[0] > now:
+                if cached[1] is None:
+                    return None
                 return Principal(username=cached[1], role=ROLE_USER)
 
         try:
             response = self._http_get(token)
         except Exception:
+            self._remember(token, None, _NEGATIVE_CACHE_SECONDS)
             return None
 
         if getattr(response, "status_code", 0) != 200:
+            # Negative caching: otherwise every unauthenticated request with
+            # a bogus bearer token triggers a fresh upstream call (a cheap
+            # DoS amplifier on the login endpoints).
+            self._remember(token, None, _NEGATIVE_CACHE_SECONDS)
             return None
         try:
             body = response.json()
         except Exception:
+            self._remember(token, None, _NEGATIVE_CACHE_SECONDS)
             return None
 
         username = _platform_username(body)
         if not username:
+            self._remember(token, None, _NEGATIVE_CACHE_SECONDS)
             return None
 
         ttl = float(self._settings.auth_cache_seconds)
-        with self._lock:
-            self._cache[token] = (now + ttl, username)
+        self._remember(token, username, ttl)
         return Principal(username=username, role=ROLE_USER)
+
+    def _remember(self, token: str, username: str | None, ttl: float) -> None:
+        with self._lock:
+            self._cache[token] = (time.monotonic() + ttl, username)
 
     def _http_get(self, token: str):
         if self._client is not None:
@@ -537,12 +616,17 @@ class IdentityResolver:
                 headers={"Authorization": f"Bearer {token}"},
             )
 
-        import httpx
+        # One pooled client per resolver instead of a fresh connection per
+        # token; created lazily so the static provider never opens one.
+        if self._own_client is None:
+            import httpx
 
-        from openagent_audit.tls import httpx_tls_kwargs
+            from openagent_audit.tls import httpx_tls_kwargs
 
-        with httpx.Client(timeout=5.0, **httpx_tls_kwargs(self._settings)) as client:
-            return client.get(
-                self._settings.auth_introspect_url,
-                headers={"Authorization": f"Bearer {token}"},
+            self._own_client = httpx.Client(
+                timeout=5.0, **httpx_tls_kwargs(self._settings)
             )
+        return self._own_client.get(
+            self._settings.auth_introspect_url,
+            headers={"Authorization": f"Bearer {token}"},
+        )

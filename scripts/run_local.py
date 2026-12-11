@@ -102,10 +102,10 @@ def main() -> int:
     print("    bob   : demo-bob")
     print()
     print("  2) 测试账号（普通用户，不能登录管理员，1 小时过期）：")
-    print(f"    {TEST_USERNAME} / {TEST_PASSWORD}")
+    print(f"    {TEST_USERNAME} / （密码见脚本顶部 TEST_PASSWORD 常量，仅限本机演示）")
     print()
     print("  3) 管理员（5 分钟有效，退出后 10 分钟内不可再登录）：")
-    print(f"    {ADMIN_USERNAME} / {ADMIN_PASSWORD}")
+    print(f"    {ADMIN_USERNAME} / （密码见脚本顶部 ADMIN_PASSWORD 常量，仅限本机演示）")
     print("  使用方式   : 先用 1) 或 2) 登录，再点右上角「登录管理员」")
     print("=" * 68)
 

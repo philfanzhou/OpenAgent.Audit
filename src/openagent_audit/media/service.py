@@ -19,7 +19,10 @@ from datetime import UTC, datetime
 from openagent_audit.crypto.envelope import EnvelopeCipher
 from openagent_audit.media.objectstore import ObjectStore
 
-_DATA_URI_RE = re.compile(r"^data:(?P<mime>[^;,]+)(?P<params>(?:;[^,]*)*),", re.IGNORECASE)
+# Linear-time data-URI prefix match: the params group of the original
+# ``(?:;[^,]*)*`` formulation caused exponential backtracking on adversarial
+# ``data:...;...;...`` strings without a comma. Only ``mime`` is consumed.
+_DATA_URI_RE = re.compile(r"^data:(?P<mime>[^;,]+)[^,]*,", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
