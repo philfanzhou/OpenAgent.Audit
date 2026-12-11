@@ -55,19 +55,10 @@ def _parse_timestamp(raw) -> datetime | None:
         return None
 
 
-def _stringify_io(value, depth: int = 0):
-    """Flatten a Langfuse ``input``/``output`` value into something a Jinja
-    template can render, without ever inventing text that was not stored.
-
-    Langfuse returns the observed input/output as JSON objects; the audit-web
-    templates (and the JSON API) expect a scalar. Objects are re-serialised as
-    pretty JSON, base64 media placeholders are kept verbatim, and deeply
-    nested structures are truncated rather than blowing up the page.
-    """
+def _stringify_io(value):
+    """Keep scalar observation values and format structured values for display."""
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
-    if depth >= 8:
-        return "…"
     try:
         return json.dumps(value, ensure_ascii=False, indent=2, default=str)
     except (TypeError, ValueError):
