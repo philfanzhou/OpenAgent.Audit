@@ -178,3 +178,17 @@ def test_protect_batch_context_skips_write_on_exception(db, cipher):
             raise ValueError("detector exploded")
 
     assert writes == [], writes
+
+
+@pytest.mark.parametrize("in_memory", [True, False], ids=["memory", "file"])
+def test_duplicate_entity_rolls_back_entire_sqlite_batch(tmp_path, in_memory):
+    from openagent_audit.vault.store import SQLiteAuditDatabase
+
+    db = SQLiteAuditDatabase(":memory:" if in_memory else tmp_path / "audit.db")
+    entity = {"entity_id": "first", "entity_type": "test", "ciphertext": "sealed"}
+    with pytest.raises(sqlite3.IntegrityError):
+        db.insert_entities([entity, entity])
+
+    assert db.get_entity("first") is None
+    db.insert_entities([entity])
+    assert db.count_entities() == 1
