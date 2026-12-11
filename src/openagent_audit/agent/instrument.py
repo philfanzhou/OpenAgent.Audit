@@ -18,10 +18,11 @@ thread, fail-closed. ``AgentInstrument`` works against any ``TraceSink``
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import UTC
+from datetime import UTC, datetime
 from typing import Protocol
 
 from openagent_audit.media.service import MediaReference, MediaService
+from openagent_audit.tracing.trace_store import ObservationRecord, TraceRecord
 
 
 class SpanHandle(Protocol):
@@ -53,10 +54,6 @@ class LocalTraceSink:
         self._store = store
 
     def start_trace(self, name, *, session_id, user_id, agent_tag, trace_id):
-        from datetime import datetime
-
-        from openagent_audit.tracing.trace_store import ObservationRecord, TraceRecord
-
         store = self._store
         observations: list[ObservationRecord] = []
 
