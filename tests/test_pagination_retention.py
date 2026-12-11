@@ -329,3 +329,97 @@ def test_watermark_does_not_advance_past_unarchived_entries(tmp_path, db):
         for line in f.read_text(encoding="utf-8").splitlines():
             archived_actions.add(json.loads(line)["action"])
     assert "EARLY" in archived_actions, f"EARLY never archived: {archived_actions}"
+
+
+def test_archive_state_is_bounded_and_does_not_rescan_history(db, tmp_path, monkeypatch):
+    """Issue #29: repeated runs must not reload and rewrite a growing set of
+    every archived seq, nor rescan the whole pre-cutoff audit log."""
+    from openagent_audit.services.audit_log_service import AuditLogService
+
+    audit = AuditLogService(db)
+    store = LocalObjectStore(tmp_path / "archive")
+    old = NOW - timedelta(days=40)
+    for i in range(5):
+        audit.append(actor="bob", role="auditor", action="VIEW",
+                     object_type="session", object_id=f"o-{i}", ts=old)
+
+    calls = {"older_than": 0, "pending": 0}
+    list_older = db.list_audit_older_than
+    list_pending = db.list_audit_pending_archive
+
+    def counting_older(cutoff):
+        calls["older_than"] += 1
+        return list_older(cutoff)
+
+    def counting_pending(run_cutoff, since, max_seq):
+        calls["pending"] += 1
+        return list_pending(run_cutoff, since, max_seq)
+
+    monkeypatch.setattr(db, "list_audit_older_than", counting_older)
+    monkeypatch.setattr(db, "list_audit_pending_archive", counting_pending)
+
+    job = RetentionJob(
+        trace_store=None, db=db, audit=audit, object_store=store,
+        trace_retention_days=90, audit_archive_after_days=30, clock=lambda: NOW,
+    )
+    assert job.run()["audit_entries_archived"] == 5
+    # steady state: only the bounded window query runs
+    for _ in range(3):
+        assert job.run()["audit_entries_archived"] == 0
+    assert calls["older_than"] == 1  # migration run only
+    assert calls["pending"] == 3
+
+    # the legacy per-seq manifest is consumed and removed by migration
+    assert (tmp_path / "archive" / "_archived_seqs.json").exists() is False
+    assert (tmp_path / "archive" / "_archive_state.json").exists()
+
+
+def test_archive_state_migration_from_legacy_seq_set(db, tmp_path):
+    """A deployment upgrading from the old bookkeeping keeps its already
+    archived entries archived and archives the rest exactly once."""
+    from openagent_audit.services.audit_log_service import AuditLogService
+
+    audit = AuditLogService(db)
+    store = LocalObjectStore(tmp_path / "archive")
+    old = NOW - timedelta(days=40)
+    for i in range(4):
+        audit.append(actor="bob", role="auditor", action="VIEW",
+                     object_type="session", object_id=f"o-{i}", ts=old)
+
+    job = RetentionJob(
+        trace_store=None, db=db, audit=audit, object_store=store,
+        trace_retention_days=90, audit_archive_after_days=30, clock=lambda: NOW,
+    )
+    # simulate the legacy state: seqs 1-2 already archived by the old code
+    store.put("_archived_seqs.json", json.dumps({"seqs": [1, 2]}).encode("utf-8"))
+
+    assert job.run()["audit_entries_archived"] == 2  # only the not-yet-archived pair
+    assert job.run()["audit_entries_archived"] == 0
+    assert (tmp_path / "archive" / "_archived_seqs.json").exists() is False
+
+
+def test_backdated_entry_is_still_archived(db, tmp_path):
+    """An entry appended after the state advanced, with an old ts, must still
+    be archived (the seq half of the state covers it)."""
+    from openagent_audit.services.audit_log_service import AuditLogService
+
+    audit = AuditLogService(db)
+    store = LocalObjectStore(tmp_path / "archive")
+    audit.append(actor="a", role="auditor", action="FIRST", object_type="session",
+                 object_id="o1", ts=NOW - timedelta(days=40))
+
+    job = RetentionJob(
+        trace_store=None, db=db, audit=audit, object_store=store,
+        trace_retention_days=90, audit_archive_after_days=30, clock=lambda: NOW,
+    )
+    assert job.run()["audit_entries_archived"] == 1
+
+    # a later insert carrying a backdated timestamp
+    audit.append(actor="a", role="auditor", action="BACKDATED", object_type="session",
+                 object_id="o2", ts=NOW - timedelta(days=50))
+
+    second = RetentionJob(
+        trace_store=None, db=db, audit=audit, object_store=store,
+        trace_retention_days=90, audit_archive_after_days=30, clock=lambda: NOW,
+    )
+    assert second.run()["audit_entries_archived"] == 1

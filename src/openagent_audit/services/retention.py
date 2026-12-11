@@ -28,7 +28,15 @@ from datetime import datetime, timedelta
 from typing import Protocol
 
 _WATERMARK_KEY = "_watermark.json"
-# Set of seq values already archived; see RetentionJob._read_archived_seqs.
+# Archive bookkeeping: (cutoff of the last completed run, max seq seen then).
+# An entry is already archived iff ts < cutoff and seq <= max_seq — every
+# run archives *all* entries that are due, a later insert always gets a
+# higher seq, and a backdated insert is covered by the seq half. Replacing
+# the former per-seq set keeps both the stored state and the due query
+# bounded (issue #29: the set grew with the whole audit history).
+_ARCHIVE_STATE_KEY = "_archive_state.json"
+# Legacy set of seq values already archived, written by older versions.
+# Consumed once for migration, then deleted.
 _ARCHIVED_SEQS_KEY = "_archived_seqs.json"
 
 # Object-Lock retention applied to every archived batch (compliance window).
@@ -140,26 +148,35 @@ class RetentionJob:
         return summary
 
     def _archive(self, now) -> tuple[int, int]:
-        """Archive every due entry above a *contiguous* watermark.
+        """Archive every due entry, then advance the bounded archive state.
 
-        The watermark may only advance across entries that have all been
-        archived. Entries are therefore processed in ``seq`` order and the new
-        watermark is the highest ``seq`` such that no entry with a lower
-        ``seq`` is still pending — this is why the set is re-scanned rather
-        than simply taking ``entries[-1].seq``.
+        ``seq`` and ``ts`` need not be monotonic, so "archived" cannot be a
+        single seq watermark. Instead the state records the cutoff of the
+        last completed run and the max seq at that time: every entry with
+        ``ts < state.cutoff`` existing then was archived by that run, and a
+        later (possibly backdated) insert has ``seq > state.max_seq``. The
+        due window is therefore a bounded query, not a rescan of the whole
+        append-only history.
         """
         archive_cutoff = now - timedelta(days=self._archive_days)
 
-        # Every entry older than the cutoff is potentially due. The watermark tells
-        # us which seq values we have already archived, but it cannot be used
-        # as a cutoff because `seq` and `ts` need not be monotonic: an entry
-        # with a lower seq may reach the cutoff later than one with a higher
-        # seq. We therefore archive the whole due set every run; the manifest
-        # key is unique per run and the append-only table remains authoritative.
-        archived_seqs = self._read_archived_seqs()
-        all_old = list(self._db.list_audit_older_than(archive_cutoff))
-        due = [e for e in all_old if e.seq not in archived_seqs]
+        state = self._read_archive_state()
+        if state is not None:
+            since, max_seq = state
+            due = self._db.list_audit_pending_archive(archive_cutoff, since, max_seq)
+        else:
+            # No state yet: either a fresh deployment, or one migrating from
+            # the legacy archived-seq set. Entries the legacy set already
+            # archived are excluded; everything else due is archived now, so
+            # the state written below subsumes the set and it is deleted.
+            legacy = self._read_archived_seqs()
+            all_old = self._db.list_audit_older_than(archive_cutoff)
+            due = [e for e in all_old if e.seq not in legacy]
+
         if not due:
+            # Nothing pending: still advance the window so the due query
+            # stays bounded and old rows stop being reconsidered.
+            self._commit_archive_state(archive_cutoff)
             return 0, 0
 
         due.sort(key=lambda e: e.seq)
@@ -184,11 +201,33 @@ class RetentionJob:
             retention_days=self._archive_retention_days,
         )
 
-        # Advance to the highest archived seq for observability; correctness does
-        # not depend on it (we filter by the archived-seq set above).
+        # Advance to the highest archived seq for observability only.
         self._write_watermark(due[-1].seq)
-        self._mark_archived([e.seq for e in due])
+        self._commit_archive_state(archive_cutoff)
         return len(due), 0
+
+    def _commit_archive_state(self, archive_cutoff: datetime) -> None:
+        """Record the completed run; only called after the manifest write
+        succeeded, so a failure here at worst re-archives the same entries
+        on the retry (the archive target is write-once)."""
+        self._store.put(
+            _ARCHIVE_STATE_KEY,
+            json.dumps(
+                {"cutoff": archive_cutoff.isoformat(), "max_seq": self._db.max_audit_seq()}
+            ).encode("utf-8"),
+        )
+        # Legacy per-seq set is subsumed by the state now.
+        try:
+            self._store.delete(_ARCHIVED_SEQS_KEY)
+        except Exception:
+            pass
+
+    def _read_archive_state(self) -> tuple[datetime, int] | None:
+        try:
+            payload = json.loads(self._store.get(_ARCHIVE_STATE_KEY).decode("utf-8"))
+            return datetime.fromisoformat(payload["cutoff"]), int(payload["max_seq"])
+        except Exception:
+            return None
 
     def _write_watermark(self, last_seq: int) -> None:
         self._store.put(
@@ -197,23 +236,12 @@ class RetentionJob:
         )
 
     def _read_archived_seqs(self) -> set[int]:
-        """Seq values already archived.
-
-        Stored alongside the watermark so an entry that becomes due after the
-        watermark has moved past it is still archived exactly once.
-        """
+        """Legacy set of seq values already archived (migration source)."""
         try:
             payload = json.loads(self._store.get(_ARCHIVED_SEQS_KEY).decode("utf-8"))
             return {int(seq) for seq in payload.get("seqs", [])}
         except Exception:
             return set()
-
-    def _mark_archived(self, seqs: list[int]) -> None:
-        merged = self._read_archived_seqs() | set(seqs)
-        self._store.put(
-            _ARCHIVED_SEQS_KEY,
-            json.dumps({"seqs": sorted(merged)}).encode("utf-8"),
-        )
 
 
 def main() -> None:
