@@ -49,6 +49,17 @@ from openagent_audit.tls import httpx_tls_kwargs
 from openagent_audit.tracing.drop_monitor import DropMonitor
 
 
+# Retry policy for forwarding a masked batch to Langfuse.
+_FORWARD_MAX_ATTEMPTS = 3
+_FORWARD_TIMEOUT_SECONDS = 10.0
+_FORWARD_ERROR_TEXT_LIMIT = 200
+
+
+def _backoff_seconds(attempt: int) -> float:
+    """Seconds to wait before the next forwarding attempt (bounded backoff)."""
+    return min(0.5 * (2**attempt), 4.0)
+
+
 @dataclass
 class GatewayCounters:
     """Thread-safe operational counters for the gateway."""
@@ -185,9 +196,9 @@ def _forward_via_httpx(settings: Settings, payload: bytes) -> None:
     url = settings.langfuse_host.rstrip("/") + "/api/public/otel/v1/traces"
     tls = httpx_tls_kwargs(settings)
     last_error: Exception | None = None
-    for attempt in range(3):
+    for attempt in range(_FORWARD_MAX_ATTEMPTS):
         try:
-            with httpx.Client(timeout=10.0, **tls) as client:
+            with httpx.Client(timeout=_FORWARD_TIMEOUT_SECONDS, **tls) as client:
                 resp = client.post(
                     url,
                     content=payload,
@@ -197,12 +208,12 @@ def _forward_via_httpx(settings: Settings, payload: bytes) -> None:
             if resp.status_code < 300:
                 return
             last_error = RuntimeError(
-                f"langfuse responded {resp.status_code}: {resp.text[:200]}"
+                f"langfuse responded {resp.status_code}: {resp.text[:_FORWARD_ERROR_TEXT_LIMIT]}"
             )
         except Exception as exc:
             last_error = exc
-        if attempt < 2:
-            time.sleep(min(0.5 * (2**attempt), 4.0))
+        if attempt < _FORWARD_MAX_ATTEMPTS - 1:
+            time.sleep(_backoff_seconds(attempt))
     raise RuntimeError(f"langfuse forward failed after retries: {last_error}") from last_error
 
 
