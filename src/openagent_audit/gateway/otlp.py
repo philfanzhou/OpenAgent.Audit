@@ -63,23 +63,6 @@ _PROTOBUF_CONTENT_TYPES = (
 class GatewayPayloadError(ValueError):
     """The request body is not a decodable OTLP export payload."""
 
-# Fields that may contain user text and should be scanned for PII.
-_CONTENT_STRING_FIELDS: tuple[tuple[str, ...], ...] = (
-    # span-level (top to bottom, longest path first)
-    ("attributes",),
-    ("name",),
-    ("status", "message"),
-    # span events: a list of dicts each with their own attributes
-    ("events",),
-    # span links
-    ("links",),
-    # resource-level (the outer resourceSpans envelopes)
-    ("resource", "attributes"),
-    # scope-level (the instrumentation library identity)
-    ("scope", "name"),
-    ("scope", "version"),
-)
-
 # Attribute keys that are known to carry identifiers, not free-form text.
 # These are NOT masked even when their key starts with a content prefix
 # because they carry audit correlation identifiers, not user content.
@@ -96,32 +79,6 @@ _ID_ATTRIBUTE_KEYS: frozenset[str] = frozenset({
     "langfuse.user.id",
     "langfuse.tag.agent",
 })
-
-
-def _try_mask(
-    text: str,
-    key: str,
-    pipeline,
-    content_prefixes: tuple[str, ...],
-    protect,
-) -> str | None:
-    """Mask *text* when *key* appears to carry user content. Returns the
-    masked version when entities were found, ``None`` otherwise (the caller
-    should leave the original unchanged when nothing was recognised).
-
-    *protect* is the batch-aware callable supplied by ``process_otlp_payload``
-    so every entity in a payload is persisted in one vault write.
-    """
-    if not text:
-        return None
-    if key in _ID_ATTRIBUTE_KEYS:
-        return None
-    if not _is_content_key(key, content_prefixes):
-        return None
-    result = protect(text)
-    if result.entities:
-        return result.masked_text
-    return None
 
 
 def _is_content_key(key, prefixes: tuple[str, ...]) -> bool:

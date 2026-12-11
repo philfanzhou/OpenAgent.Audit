@@ -17,14 +17,12 @@ from __future__ import annotations
 
 import urllib.parse
 
-import httpx
 import pytest
-from authlib.integrations.httpx_client import AsyncOAuth2Client
 
 from openagent_audit.config import Settings, UserEntry
 from openagent_audit.services.audit_api import build_container, create_audit_app
-from tests.test_sso_login import MockSso
 from tests.conftest import PASSPHRASE
+from tests.test_sso_login import MockSso
 
 
 def _make_app(tmp_path, keypair, **overrides):

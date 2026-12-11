@@ -24,7 +24,8 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
+from typing import Protocol
 
 _WATERMARK_KEY = "_watermark.json"
 # Set of seq values already archived; see RetentionJob._read_archived_seqs.
@@ -34,11 +35,15 @@ _ARCHIVED_SEQS_KEY = "_archived_seqs.json"
 DEFAULT_ARCHIVE_RETENTION_DAYS = 3650
 
 
+class TraceStoreLike(Protocol):
+    def delete_older_than(self, cutoff: datetime) -> list[str]: ...
+
+
 class RetentionJob:
     def __init__(
         self,
         *,
-        trace_store,
+        trace_store: TraceStoreLike | None,
         db,                     # audit-domain database
         audit,                  # AuditLogService
         object_store=None,      # archive target (dedicated bucket in prod)
@@ -184,13 +189,6 @@ class RetentionJob:
         self._write_watermark(due[-1].seq)
         self._mark_archived([e.seq for e in due])
         return len(due), 0
-
-    # -- archive watermark (so append-only entries are archived exactly once) --
-    def _read_watermark(self) -> int | None:
-        try:
-            return int(json.loads(self._store.get(_WATERMARK_KEY).decode("utf-8"))["last_seq"])
-        except Exception:
-            return None
 
     def _write_watermark(self, last_seq: int) -> None:
         self._store.put(

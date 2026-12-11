@@ -16,7 +16,6 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
 
 from openagent_audit.bootstrap import build_cipher, build_write_cipher
 from openagent_audit.config import Settings, UserEntry

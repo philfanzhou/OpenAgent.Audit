@@ -18,10 +18,8 @@ decrypt service's response, and every access is logged.
 
 from __future__ import annotations
 
-import html
 import logging
 import os
-import re
 import secrets
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -95,8 +93,6 @@ _SSO_STATE_SECRET_ENV = "AUDIT_SSO_STATE_SECRET"
 # to this many sessions; beyond it the UI demands a search/filter.
 BROWSE_THRESHOLD = 200
 
-# A masked entity as written into a trace: ⟦TYPE#id|mask⟧
-_ENTITY_RE = re.compile(r"⟦([^⟧]*?)#([0-9a-fA-F]{8,})[|]([^⟧]*)⟧")
 
 # Paging policy, identical for sessions and the audit log: ten rows per page,
 # at most twenty pages. Beyond ~200 entries the console expects a search rather
@@ -492,54 +488,7 @@ def create_audit_app(container: AppContainer) -> FastAPI:
         ctx["request"] = request
         ctx["role_labels"] = ROLE_LABELS
         ctx["display_zone_label"] = display_zone_label
-        ctx["admin_unlock_minutes"] = settings.admin_session_minutes
-        ctx["admin_cooldown_minutes"] = settings.admin_cooldown_minutes
         return templates.TemplateResponse(request, template, ctx, status_code=status_code)
-
-    # -- template filters --------------------------------------------------
-
-    def entmark(value: str, revealable: bool = False) -> str:
-        """Render masked entities; when revealable, wrap them in a click target."""
-        escaped = html.escape(value or "")
-        if not escaped:
-            return ""
-
-        def replace(match: re.Match) -> str:
-            entity_type, entity_id, mask = match.group(1), match.group(2), match.group(3)
-            label = html.escape(f"{entity_type} {mask}".strip())
-            if not revealable:
-                return f'<span class="ent">{label}</span>'
-            return (
-                f'<button type="button" class="ent ent-click" '
-                f'data-entity-id="{html.escape(entity_id)}" '
-                f'data-entity-type="{html.escape(entity_type)}" '
-                f'title="点击查看原文（将记录到审计日志）">{label}</button>'
-            )
-
-        return _ENTITY_RE.sub(replace, escaped)
-
-    templates.env.filters["entmark"] = entmark
-
-    def tsformat(value, fmt: str = "%Y-%m-%d %H:%M:%S") -> str:
-        """Render a stored (UTC) timestamp in the deployment's display zone.
-
-        Storage stays UTC; only the rendering shifts. Leaving this as raw UTC
-        would show a 13:37 Beijing event as 05:37, an eight-hour error that is
-        hard to notice and easy to misread during an investigation.
-        """
-        if value is None:
-            return "-"
-        if isinstance(value, str):
-            try:
-                value = datetime.fromisoformat(value.replace("Z", "+00:00"))
-            except ValueError:
-                return value
-        try:
-            return to_display(value, display_tz).strftime(fmt)
-        except (AttributeError, ValueError):
-            return str(value)
-
-    templates.env.filters["tsformat"] = tsformat
 
     # -- health ------------------------------------------------------------
 

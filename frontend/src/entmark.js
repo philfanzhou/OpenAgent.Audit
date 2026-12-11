@@ -41,11 +41,3 @@ function _pushText(segments, chunk) {
   }
   if (last < chunk.length) segments.push({ type: 'text', text: chunk.slice(last) })
 }
-
-export function escapeHtml(text) {
-  return String(text ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-}

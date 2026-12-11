@@ -262,9 +262,6 @@ class TestSearchPagesRender:
         response = user_client.get("/ui/sessions")
         assert response.status_code == 302
         assert response.headers["location"] == "/sessions"
-        # 跳页输入不随翻页变化（自定义控件在 SPA 内实现，此处验证分页渲染）
-        page = user_client.get("/ui/sessions").text
-        # 跳页输入不随翻页变化；搜索状态由 SPA 的查询参数保留（已在前端实现）
         response = user_client.get("/ui/sessions", params={"q": "sess"})
         assert response.status_code == 302
         assert response.headers["location"] == "/sessions"

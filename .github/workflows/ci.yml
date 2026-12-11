@@ -38,6 +38,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install ".[dev,postgres]"
 
+      - name: Check installed login stylesheet
+        run: python -I -c "from importlib.resources import files; assert files('openagent_audit').joinpath('services/static/bootstrap.min.css').is_file()"
+
       # pytest already runs with -q (pyproject addopts); a second -q would hide
       # the pass/fail counts.
       - name: Unit and contract tests

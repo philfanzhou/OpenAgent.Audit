@@ -102,7 +102,6 @@ class TestClientsAcceptTlsKwargs:
         assert seen["ok"]
 
     def test_decrypt_client_forwards_verify(self):
-        import httpx
 
         from openagent_audit.services.decrypt_client import HttpDecryptService
 

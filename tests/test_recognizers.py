@@ -3,8 +3,6 @@ boundaries, overlap resolution."""
 
 from __future__ import annotations
 
-import pytest
-
 from openagent_audit.pii.engine import RuleBasedEngine
 from openagent_audit.pii.recognizers import (
     _bank_card_recognizer,
@@ -23,7 +21,6 @@ from tests.conftest import (
     VALID_EMAIL,
     VALID_ID,
     VALID_PHONE,
-    make_valid_bank_card,
     make_valid_id_card,
 )
 
