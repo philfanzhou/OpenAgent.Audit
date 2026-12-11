@@ -1,6 +1,11 @@
 import { reactive } from 'vue'
 import { ElMessageBox } from 'element-plus'
 
+// 管理员会话默认时长（分钟）——服务端未下发 admin_session_minutes 时使用。
+const DEFAULT_ADMIN_SESSION_MINUTES = 30
+// 毫秒 / 秒换算系数：服务端下发的是剩余秒数，浏览器用的是毫秒时间戳。
+const MS_PER_SECOND = 1000
+
 // 会话级共享状态：当前登录身份 + 管理员解锁状态。
 // 登录态由服务端 Cookie 会话承载，这里只做展示层的镜像。
 export const auth = reactive({
@@ -12,7 +17,7 @@ export const auth = reactive({
   canStepUpToAdmin: false,
   // 管理员解锁的到期时刻（浏览器本地毫秒时间戳）；0 = 未解锁。
   adminExpiresAt: 0,
-  adminSessionMinutes: 30,
+  adminSessionMinutes: DEFAULT_ADMIN_SESSION_MINUTES,
   zoneLabel: 'CST+08:00',
   ssoEnabled: false
 })
@@ -24,7 +29,7 @@ export function setPrincipal(me) {
   auth.roleLabel = me.role_label
   auth.isAdmin = me.is_admin
   auth.canStepUpToAdmin = me.can_step_up_to_admin
-  auth.adminSessionMinutes = me.admin_session_minutes || 30
+  auth.adminSessionMinutes = me.admin_session_minutes || DEFAULT_ADMIN_SESSION_MINUTES
   if (me.is_admin && me.admin_expires_in > 0) {
     // 服务端给出的是剩余秒数；以本地时间推算到期时刻。
     armAdminExpiry(me.admin_expires_in)
@@ -77,10 +82,10 @@ function checkAdminExpiry() {
 }
 
 export function armAdminExpiry(expiresInSeconds) {
-  auth.adminExpiresAt = Date.now() + expiresInSeconds * 1000
+  auth.adminExpiresAt = Date.now() + expiresInSeconds * MS_PER_SECOND
   expiryDialogOpen = false
   if (expiryTimer) clearTimeout(expiryTimer)
-  expiryTimer = setTimeout(checkAdminExpiry, Math.max(expiresInSeconds * 1000, 0))
+  expiryTimer = setTimeout(checkAdminExpiry, Math.max(expiresInSeconds * MS_PER_SECOND, 0))
 }
 
 export function disarmAdminExpiry() {

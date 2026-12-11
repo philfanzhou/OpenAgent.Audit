@@ -17,6 +17,16 @@ MaskHook = Callable[..., object]
 
 SESSION_ATTRIBUTE = "langfuse.session.id"
 
+# Attribute prefixes masked when the hook is called without explicit prefixes.
+# Keep in sync with ``Settings.masking_prefixes`` in ``openagent_audit.config``
+# — same four values in the same order.
+_DEFAULT_MASKING_PREFIXES = (
+    "langfuse.observation.input",
+    "langfuse.observation.output",
+    "gen_ai.prompt",
+    "gen_ai.completion",
+)
+
 
 def _trace_session_ids(span) -> tuple[str | None, str | None]:
     """Best-effort (trace_id, session_id) for one exported span.
@@ -56,8 +66,7 @@ def mask_attribute_map(
 def build_mask_otel_spans(
     pipeline: MaskingPipeline,
     drop_monitor: DropMonitor | None = None,
-    prefixes: tuple[str, ...] = ("langfuse.observation.input", "langfuse.observation.output",
-                                "gen_ai.prompt", "gen_ai.completion"),
+    prefixes: tuple[str, ...] = _DEFAULT_MASKING_PREFIXES,
 ) -> MaskHook:
     """Build a hook with the exact Langfuse v5 signature::
 
