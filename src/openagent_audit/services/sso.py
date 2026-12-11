@@ -31,10 +31,12 @@ import secrets
 from dataclasses import dataclass, field
 from urllib.parse import urlencode
 
+import httpx
 from authlib.integrations.httpx_client import AsyncOAuth2Client
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
 from openagent_audit.config import Settings
+from openagent_audit.tls import httpx_tls_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -139,10 +141,6 @@ class SsoClient:
         return data
 
     async def _fetch_json(self, url: str) -> dict:
-        import httpx
-
-        from openagent_audit.tls import httpx_tls_kwargs
-
         client = self._client
         own = False
         if client is None:
@@ -218,9 +216,6 @@ class SsoClient:
         self._require_enabled()
         discovery = await self._discovery()
         redirect_uri = self._redirect_uri(base_url)
-
-
-        from openagent_audit.tls import httpx_tls_kwargs
 
         try:
             # An injected client (tests) is reused as-is; production builds a

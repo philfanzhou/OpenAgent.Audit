@@ -14,6 +14,8 @@ from __future__ import annotations
 import base64
 from typing import Protocol
 
+import httpx
+
 
 class DecryptGateway(Protocol):
     """One-entity decryption, scoped to a single object per call."""
@@ -36,8 +38,6 @@ class HttpDecryptService:
         if client is not None:
             self._client = client
         else:
-            import httpx
-
             # trust_env=False (also carried by the shared tls policy): httpx's
             # trust_env reads the Windows registry / system proxy as well,
             # which on a proxied workstation silently reroutes the internal
