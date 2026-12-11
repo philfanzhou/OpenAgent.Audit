@@ -13,6 +13,15 @@ from typing import Protocol
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
+# RSA parameters of the audit keypair. They are fixed on purpose: the public
+# key is distributed to the agent processes, so regenerating a keypair with
+# different parameters would invalidate every already-issued PEM.
+_RSA_PUBLIC_EXPONENT = 65537
+_RSA_KEY_SIZE = 4096
+
+# File mode of the private PEM: readable by the owner only.
+_PRIVATE_KEY_FILE_MODE = 0o600
+
 
 class KeyProvider(Protocol):
     def unwrap(self, wrapped: bytes) -> bytes: ...
@@ -23,7 +32,9 @@ def generate_keypair(passphrase: bytes | None = None) -> tuple[bytes, bytes]:
 
     The private PEM is passphrase-encrypted when a passphrase is given.
     """
-    key = rsa.generate_private_key(public_exponent=65537, key_size=4096)
+    key = rsa.generate_private_key(
+        public_exponent=_RSA_PUBLIC_EXPONENT, key_size=_RSA_KEY_SIZE
+    )
     public_pem = key.public_key().public_bytes(
         encoding=serialization.Encoding.PEM,
         format=serialization.PublicFormat.SubjectPublicKeyInfo,
@@ -110,5 +121,5 @@ def write_keypair(directory: str, passphrase: str | None = None) -> tuple[str, s
         fh.write(public_pem)
     with open(priv_path, "wb") as fh:
         fh.write(private_pem)
-    os.chmod(priv_path, 0o600)
+    os.chmod(priv_path, _PRIVATE_KEY_FILE_MODE)
     return pub_path, priv_path
