@@ -534,6 +534,26 @@ def iter_spans(payload: JsonDict) -> Iterable[JsonDict]:
                         yield span
 
 
+def _select_scope(batch, span, session_attrs, kind):
+    trace = _hex_trace_id(span.get("traceId"))
+    span_id = _hex_trace_id(span.get("spanId"), size=8)
+    event = f"{trace}:{span_id}:{kind}" if trace and span_id else None
+    batch.scope(trace, _first_attr(span, session_attrs), event)
+
+
+def _restore_ids(node, ids):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            node[key] = _restore_ids(value, ids)
+    elif isinstance(node, list):
+        for i, value in enumerate(node):
+            node[i] = _restore_ids(value, ids)
+    elif isinstance(node, str) and "⟦" in node:
+        return re.sub(r"(⟦[A-Z_]+#)([a-f0-9]{16})(?=\|)",
+                      lambda m: m[1] + ids.get(m[2], m[2]), node)
+    return node
+
+
 def process_otlp_payload(
     payload: JsonDict,
     *,
@@ -571,6 +591,8 @@ def process_otlp_payload(
         for resource_spans in _as_dicts(payload.get("resourceSpans")):
             resource = resource_spans.get("resource")
             if isinstance(resource, dict):
+                first = next(iter_spans({"resourceSpans": [resource_spans]}), {})
+                _select_scope(batch, first, session_attrs, "resource")
                 mask_resource_attrs(
                     resource,
                     pipeline=pipeline,
@@ -580,6 +602,8 @@ def process_otlp_payload(
             for scope_spans in _as_dicts(resource_spans.get("scopeSpans")):
                 scope = scope_spans.get("scope")
                 if isinstance(scope, dict):
+                    first = next(iter(_as_dicts(scope_spans.get("spans"))), {})
+                    _select_scope(batch, first, session_attrs, "scope")
                     mask_scope(
                         scope,
                         pipeline=pipeline,
@@ -587,6 +611,7 @@ def process_otlp_payload(
                         protect=batch.protect,
                     )
                 for span in _as_dicts(scope_spans.get("spans")):
+                    _select_scope(batch, span, session_attrs, "span")
                     extract_span_attachments(span, media=media, protect=batch.protect)
                     mask_span(
                         span,
@@ -598,6 +623,8 @@ def process_otlp_payload(
                         protect=batch.protect,
                     )
 
+    if batch.replayed_ids:
+        _restore_ids(payload, batch.replayed_ids)
     span_count = sum(1 for _ in iter_spans(payload))
     if on_batch_masked is not None:
         on_batch_masked(span_count)
@@ -609,7 +636,7 @@ def process_otlp_payload(
 # ---------------------------------------------------------------------------
 
 
-def _hex_trace_id(raw) -> str | None:
+def _hex_trace_id(raw, size=16) -> str | None:
     """Normalise an OTLP trace id to the 32-char lowercase hex form.
 
     OTLP/JSON carries ids base64-encoded while OTLP/Protobuf carries raw
@@ -624,13 +651,13 @@ def _hex_trace_id(raw) -> str | None:
     import binascii
 
     stripped = raw.strip()
-    if len(stripped) == 32 and all(c in "0123456789abcdefABCDEF" for c in stripped):
+    if len(stripped) == size * 2 and all(c in "0123456789abcdefABCDEF" for c in stripped):
         return stripped.lower()
     try:
         decoded = base64.b64decode(stripped, validate=True)
     except (binascii.Error, ValueError):
         return None
-    if len(decoded) in (16, 8):
+    if len(decoded) == size:
         return decoded.hex()
     return None
 

@@ -554,3 +554,10 @@ docker network inspect openagent-audit --format '{{range .Containers}}{{.Name}} 
 `AUDIT_RETIRED_PRIVATE_KEY_PATHS` 为逗号分隔的旧 PEM 路径。所有 PEM 使用当前配置的私钥口令。
 先部署同时持有新旧私钥的读取服务，再将写入方的公钥切换到新公钥，并重建相关容器。
 已有密文保持原格式。验证管理员可查看换钥前后的记录后，继续保管历史私钥至相关数据及备份的保留期结束。
+
+### OTLP 补传与已有数据库
+
+部署此版本前，由审计库所有者在已有数据库应用 `deploy/10_audit_schema.sql` 中
+`otlp_entity_replay` 的建表、索引和该表的授权语句。新装环境由初始化脚本执行。
+随机实体编号与首次写入的密文一起提交；同一 trace 和 span 补传时，网关沿用首次编号。
+映射随对应密文级联删除。升级前已投递且未建立映射的数据从升级后的首次投递开始去重。

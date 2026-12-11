@@ -147,22 +147,18 @@ class VaultWriter:
         self._vault = vault
         self._attempts = attempts
 
-    def write(self, rows: Sequence[Mapping[str, object]]) -> None:
+    def write(self, rows: Sequence[Mapping[str, object]]) -> dict[str, str]:
         """Insert *rows* atomically.
 
-        The vault adapter inserts the whole sequence in one statement/transaction,
-        so either every ciphertext row lands or none does. Retrying is safe
-        because ``entity_id`` is a random primary key generated per call: a
-        replayed batch can only attempt fresh ids, never duplicate an existing
-        entity, and a partially-applied batch never persists.
+        The vault commits ciphertext and OTLP replay mappings together. Return
+        prior public entity IDs when another delivery already saved a field.
         """
         if not rows:
-            return
+            return {}
         last_error: Exception | None = None
         for attempt in range(self._attempts):
             try:
-                self._vault.insert_entities(list(rows))
-                return
+                return self._vault.insert_entities(list(rows)) or {}
             except Exception as exc:
                 last_error = exc
                 if attempt + 1 < self._attempts:
@@ -191,16 +187,30 @@ class protect_batch:
         self._trace_id = trace_id
         self._session_id = session_id
         self._rows: list[dict] = []
-        self._results: list[ProtectResult] = []
+        self.replayed_ids: dict[str, str] = {}
+        self._event = None
+        self._field = 0
+
+    def scope(self, trace_id, session_id, event):
+        self._trace_id, self._session_id = trace_id, session_id
+        self._event = event
+        self._field = 0
 
     def protect(self, text: str) -> ProtectResult:
         """Mask *text* without persisting anything yet."""
         result = self._pipeline._protect_local(text)
-        self._results.append(result)
+        self._field += 1
         for record in result.entities:
+            replay_key = None
+            if self._event:
+                # Include the actual field so changed data cannot point to another
+                # plaintext. Only this digest and the random public entity ID persist.
+                slot = f"{self._event}:{self._field}:{record.start}:{record.end}:{record.entity_type}:"
+                replay_key = hashlib.sha256((slot + text).encode()).hexdigest()
             self._rows.append(
                 {
                     "entity_id": record.entity_id,
+                    "replay_key": replay_key,
                     "entity_type": record.entity_type,
                     "ciphertext": record.ciphertext,
                     "trace_id": self._trace_id,
@@ -213,7 +223,7 @@ class protect_batch:
         """Persist every collected row in one atomic write."""
         writer = self._pipeline._vault_writer
         if self._rows and writer is not None and self._pipeline._cipher is not None:
-            writer.write(self._rows)
+            self.replayed_ids = writer.write(self._rows)
             self._rows = []
 
     def __enter__(self) -> protect_batch:

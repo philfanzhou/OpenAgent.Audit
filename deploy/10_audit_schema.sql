@@ -37,6 +37,13 @@ CREATE INDEX IF NOT EXISTS ix_entity_session ON entity_ciphertext(session_id);
 CREATE INDEX IF NOT EXISTS ix_entity_trace   ON entity_ciphertext(trace_id);
 CREATE INDEX IF NOT EXISTS ix_entity_created ON entity_ciphertext(created_at);
 
+CREATE TABLE IF NOT EXISTS otlp_entity_replay (
+    replay_key TEXT PRIMARY KEY,
+    entity_id TEXT NOT NULL REFERENCES entity_ciphertext(entity_id)
+        ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX IF NOT EXISTS ix_otlp_replay_entity ON otlp_entity_replay(entity_id);
+
 CREATE TABLE IF NOT EXISTS audit_log (
     seq         BIGSERIAL PRIMARY KEY,
     ts          TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -109,6 +116,7 @@ GRANT USAGE ON SCHEMA public TO agent_writer, audit_api, decrypt_svc, audit_rete
 -- Agent: insert ciphertext rows, nothing else. No SELECT — the writer can
 -- never read back what it wrote (or anything else) to exfiltrate.
 GRANT INSERT ON entity_ciphertext TO agent_writer;
+GRANT INSERT, SELECT ON otlp_entity_replay TO agent_writer;
 
 -- audit-api: restore workflow + audit appends; reads the audit log for the
 -- audit-web pages; still no UPDATE/DELETE on audit_log (append-only) and
