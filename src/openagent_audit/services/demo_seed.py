@@ -66,7 +66,6 @@ def _bulk_conversations(count: int = 24) -> list[dict]:
 
     out = []
     for i in range(count):
-        phone = f"139{i:08d}"[:8] + "00"  # 139xxxxxx00, 11 digits, not real
         phone = f"138{i // 100:02d}{i % 100:02d}000{i % 10}"[:11]
         card_body = f"6222020200{i:05d}"
         # Luhn check digit
