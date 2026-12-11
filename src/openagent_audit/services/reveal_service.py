@@ -32,6 +32,11 @@ class RevealError(Exception):
         self.status_code = status_code
 
 
+def _invalid_key_error() -> RevealError:
+    """Build the one error raised for an unusable attachment object key."""
+    return RevealError("invalid_key", "附件对象键无效。", 400)
+
+
 @dataclass(frozen=True)
 class RevealResult:
     object_id: str
@@ -165,16 +170,16 @@ class RevealService:
         from openagent_audit.media.objectstore import validate_key
 
         if not isinstance(object_key, str):
-            raise RevealError("invalid_key", "附件对象键无效。", 400)
+            raise _invalid_key_error()
         object_key = self._normalise_media_key(object_key)
         if not object_key.startswith(self.MEDIA_KEY_PREFIX):
-            raise RevealError("invalid_key", "附件对象键无效。", 400)
+            raise _invalid_key_error()
         try:
             validate_key(object_key)
         except ValueError:
-            raise RevealError("invalid_key", "附件对象键无效。", 400) from None
+            raise _invalid_key_error() from None
         if len(object_key) > 512:
-            raise RevealError("invalid_key", "附件对象键无效。", 400)
+            raise _invalid_key_error()
 
         try:
             return self._decrypt.decrypt_media(
