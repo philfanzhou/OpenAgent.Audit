@@ -34,6 +34,10 @@ DEFAULT_AGENT_ATTRS = (
     "agent.id", "openagent.agent_id", "agent_id", "gen_ai.agent",
 )
 
+# Maximum accepted OTLP export body size (16 MiB) used when the
+# environment variable is not set.
+_DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024
+
 
 def _csv_or_default(raw: str | None, default: tuple[str, ...]) -> tuple[str, ...]:
     if not raw:
@@ -216,7 +220,7 @@ class Settings:
     # 413 before it is buffered, and a batch with more spans than the cap is
     # rejected as well. Both bound the work one POST can force on the process
     # that holds the masking and key duties.
-    gateway_max_body_bytes: int = 16 * 1024 * 1024
+    gateway_max_body_bytes: int = _DEFAULT_MAX_BODY_BYTES
     gateway_max_spans: int = 5000
     # Mask string span attributes whose key starts with any of these prefixes.
     gateway_content_prefixes: tuple[str, ...] = DEFAULT_CONTENT_PREFIXES
@@ -315,7 +319,7 @@ class Settings:
             pii_backend=e.get("AUDIT_PII_BACKEND", "rules"),
             demo_seed=e.get("AUDIT_DEMO_SEED", "").lower() in ("1", "true", "yes", "on"),
             gateway_ingest_token=e.get("AUDIT_GATEWAY_TOKEN", ""),
-            gateway_max_body_bytes=int(e.get("AUDIT_GATEWAY_MAX_BODY_BYTES", str(16 * 1024 * 1024))),
+            gateway_max_body_bytes=int(e.get("AUDIT_GATEWAY_MAX_BODY_BYTES", str(_DEFAULT_MAX_BODY_BYTES))),
             gateway_max_spans=int(e.get("AUDIT_GATEWAY_MAX_SPANS", "5000")),
             gateway_require_auth=e.get("AUDIT_GATEWAY_REQUIRE_AUTH", "").lower()
             in ("1", "true", "yes", "on"),
