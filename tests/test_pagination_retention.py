@@ -170,12 +170,14 @@ class _FakeTraceStore:
         self._remaining = [f"t-{i}" for i in range(total)]
         self.fail = fail
 
-    def delete_older_than(self, cutoff):
+    def expired_trace_ids(self, cutoff):
         if self.fail:
             raise RuntimeError("langfuse unavailable")
-        batch, self._remaining = list(self._remaining), []
-        self.deleted.extend(batch)
-        return batch
+        return list(self._remaining)
+
+    def delete_trace(self, trace_id):
+        self._remaining.remove(trace_id)
+        self.deleted.append(trace_id)
 
 
 def _job(tmp_path, trace_store, db, audit):
@@ -202,6 +204,39 @@ def test_retention_reports_partial_when_trace_deletion_fails(db, tmp_path):
     entry = db.iter_audit()[-1]
     assert entry.action == "RETENTION_RUN"
     assert entry.detail["status"] == "partial"
+
+
+@pytest.mark.parametrize("side", ["trace", "vault"])
+def test_partial_batch_is_identifiable_and_retryable(side, db, audit, tmp_path, monkeypatch):
+    mock = _PagedLangfuse(2)
+    def handler(request):
+        if side == "trace" and request.method == "DELETE" and request.url.path.endswith("t-0000"):
+            return httpx.Response(503)
+        return mock.handler(request)
+
+    store = LangfuseTraceStore("https://x", "pk", "sk", client=_client(handler))
+    job = _job(tmp_path, store, db, audit)
+    delete = db.delete_for_traces
+    def delete_vault(ids):
+        if side == "vault" and "t-0000" in ids:
+            raise OSError("temporarily unavailable")
+        return delete(ids)
+
+    monkeypatch.setattr(db, "delete_for_traces", delete_vault)
+    for i in range(2):
+        db.insert_entities([{"entity_id": str(i), "trace_id": f"t-{i:04d}",
+                             "entity_type": "test", "ciphertext": "sealed"}])
+    summary = job.run()
+    assert summary["status"] == "partial"
+    assert summary["incomplete"]["failures"] == [{"side": side, "trace_id": "t-0000"}]
+    assert db.iter_audit()[-1].detail == summary
+    assert db.get_entity("1") is None
+    assert len(mock.rows) == 1
+
+    side = None
+    assert job.run()["status"] == "ok"
+    assert mock.rows == []
+    assert db.get_entity("0") is None
 
 
 def test_retention_status_is_ok_when_everything_succeeds(db, tmp_path):

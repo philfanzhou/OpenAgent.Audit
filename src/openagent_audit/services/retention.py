@@ -25,7 +25,6 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import timedelta
-from typing import Protocol
 
 _WATERMARK_KEY = "_watermark.json"
 # Set of seq values already archived; see RetentionJob._read_archived_seqs.
@@ -33,10 +32,6 @@ _ARCHIVED_SEQS_KEY = "_archived_seqs.json"
 
 # Object-Lock retention applied to every archived batch (compliance window).
 DEFAULT_ARCHIVE_RETENTION_DAYS = 3650
-
-
-class TraceStoreLike(Protocol):
-    def delete_older_than(self, cutoff): ...
 
 
 class RetentionJob:
@@ -74,24 +69,43 @@ class RetentionJob:
         now = self._now()
         trace_cutoff = now - timedelta(days=self._trace_days)
 
-        # --- traces -------------------------------------------------------
-        # Page until the store reports nothing left, so a single run clears
-        # the whole backlog instead of one page. The store itself loops; the
-        # outer bound here is a runaway guard.
-        expired_traces: list[str] = []
-        trace_complete = True
+        failures: list[dict] = []
+        traces_deleted = vault_rows = 0
         if self._traces is not None:
             try:
-                expired_traces = list(self._traces.delete_older_than(trace_cutoff))
+                expired = self._traces.expired_trace_ids(trace_cutoff)
             except Exception:
-                trace_complete = False
+                expired = []
+                failures.append({"side": "trace", "operation": "list"})
+            for trace_id in expired:
+                # Keep the trace discoverable until even its late-arriving
+                # ciphertext is removed. A retry of the vault delete is harmless.
+                try:
+                    vault_rows += self._db.delete_for_traces([trace_id])
+                except Exception:
+                    failures.append({"side": "vault", "trace_id": trace_id})
+                    continue
+                try:
+                    self._traces.delete_trace(trace_id)
+                    traces_deleted += 1
+                except Exception:
+                    failures.append({"side": "trace", "trace_id": trace_id})
 
-        # Vault cleanup is driven by the *cutoff*, not by the list of trace ids
-        # we happened to delete: if trace deletion is incomplete we must not
-        # orphan data on the other side. ``delete_for_traces`` handles the
-        # exact-id path; ``delete_older_than`` sweeps anything past the window.
-        vault_rows = self._db.delete_for_traces(expired_traces)
-        orphaned = self._db.delete_older_than(trace_cutoff)
+        # Sweep orphaned ciphertext as well. On a batch failure, isolate
+        # individual failures and continue deleting the remaining expired rows.
+        try:
+            vault_rows += self._db.delete_older_than(trace_cutoff)
+        except Exception:
+            try:
+                orphan_ids = self._db.expired_entity_ids(trace_cutoff)
+            except Exception:
+                orphan_ids = []
+                failures.append({"side": "vault", "operation": "list"})
+            for entity_id in orphan_ids:
+                try:
+                    vault_rows += self._db.delete_expired_entity(entity_id, trace_cutoff)
+                except Exception:
+                    failures.append({"side": "vault", "entity_id": entity_id})
 
         # --- audit-log archiving ------------------------------------------
         archived = 0
@@ -100,14 +114,16 @@ class RetentionJob:
             archived, archive_pending = self._archive(now)
 
         summary = {
-            "traces_deleted": len(expired_traces),
-            "vault_rows_deleted": vault_rows + orphaned,
+            "traces_deleted": traces_deleted,
+            "vault_rows_deleted": vault_rows,
             "audit_entries_archived": archived,
             # Explicit status so alerting can distinguish "nothing to do" from
             # "we could not finish" — previously both looked like success.
-            "status": "ok" if (trace_complete and archive_pending == 0) else "partial",
+            "status": "ok" if (not failures and archive_pending == 0) else "partial",
             "incomplete": {
-                "trace_deletion": not trace_complete,
+                "trace_deletion": any(f["side"] == "trace" for f in failures),
+                "vault_deletion": any(f["side"] == "vault" for f in failures),
+                "failures": failures,
                 "archive_backlog": archive_pending,
             },
         }
