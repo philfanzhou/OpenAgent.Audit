@@ -37,6 +37,32 @@ class DecryptionError(Exception):
     """Raised for tampered payloads, wrong keys, or malformed envelopes."""
 
 
+def _build_envelope(wrapped: bytes, nonce: bytes, ciphertext: bytes) -> bytes:
+    """Assemble the sealed-payload layout documented in the module docstring."""
+    return bytes([_VERSION]) + struct.pack(">H", len(wrapped)) + wrapped + nonce + ciphertext
+
+
+def _parse_envelope(payload: str) -> tuple[bytes, bytes, bytes]:
+    """Split a sealed payload into ``(wrapped_dek, nonce, ciphertext)``.
+
+    Every cipher variant reads the same wire format; only the way the DEK is
+    unwrapped afterwards differs.
+    """
+    try:
+        blob = base64.b64decode(payload.encode("ascii"), validate=True)
+    except Exception as exc:
+        raise DecryptionError("payload is not valid base64") from exc
+    if len(blob) < 1 + 2 + _NONCE_BYTES + 16:
+        raise DecryptionError("payload too short")
+    if blob[0] != _VERSION:
+        raise DecryptionError(f"unsupported envelope version {blob[0]}")
+    (wrapped_len,) = struct.unpack(">H", blob[1:3])
+    wrapped = blob[3 : 3 + wrapped_len]
+    nonce = blob[3 + wrapped_len : 3 + wrapped_len + _NONCE_BYTES]
+    ciphertext = blob[3 + wrapped_len + _NONCE_BYTES :]
+    return wrapped, nonce, ciphertext
+
+
 class EnvelopeCipher(Protocol):
     """Write side only needs ``seal``; only decrypt-svc ever calls ``open``."""
 
@@ -83,13 +109,7 @@ class RsaEnvelopeCipher:
         if len(wrapped) > 0xFFFF:
             raise EncryptionError("wrapped DEK too large")
         ciphertext = AESGCM(dek).encrypt(nonce, raw, aad or None)
-        payload = (
-            bytes([_VERSION])
-            + struct.pack(">H", len(wrapped))
-            + wrapped
-            + nonce
-            + ciphertext
-        )
+        payload = _build_envelope(wrapped, nonce, ciphertext)
         return base64.b64encode(payload).decode("ascii")
 
     def open(self, payload: str, *, aad: bytes = b"") -> bytes:
@@ -98,18 +118,7 @@ class RsaEnvelopeCipher:
                 "no private key bound: write-side holders of the public key "
                 "cannot decrypt; only decrypt-svc opens payloads"
             )
-        try:
-            blob = base64.b64decode(payload.encode("ascii"), validate=True)
-        except Exception as exc:
-            raise DecryptionError("payload is not valid base64") from exc
-        if len(blob) < 1 + 2 + _NONCE_BYTES + 16:
-            raise DecryptionError("payload too short")
-        if blob[0] != _VERSION:
-            raise DecryptionError(f"unsupported envelope version {blob[0]}")
-        (wrapped_len,) = struct.unpack(">H", blob[1:3])
-        wrapped = blob[3 : 3 + wrapped_len]
-        nonce = blob[3 + wrapped_len : 3 + wrapped_len + _NONCE_BYTES]
-        ciphertext = blob[3 + wrapped_len + _NONCE_BYTES :]
+        wrapped, nonce, ciphertext = _parse_envelope(payload)
         try:
             dek = self._unwrap_dek(wrapped, self._key_provider)
         except DecryptionError:
@@ -150,22 +159,11 @@ class KmsEnvelopeCipher:
         if len(wrapped) > 0xFFFF:
             raise EncryptionError("wrapped DEK too large")
         ciphertext = AESGCM(dek).encrypt(nonce, raw, aad or None)
-        payload = bytes([_VERSION]) + struct.pack(">H", len(wrapped)) + wrapped + nonce + ciphertext
+        payload = _build_envelope(wrapped, nonce, ciphertext)
         return base64.b64encode(payload).decode("ascii")
 
     def open(self, payload: str, *, aad: bytes = b"") -> bytes:
-        try:
-            blob = base64.b64decode(payload.encode("ascii"), validate=True)
-        except Exception as exc:
-            raise DecryptionError("payload is not valid base64") from exc
-        if len(blob) < 1 + 2 + _NONCE_BYTES + 16:
-            raise DecryptionError("payload too short")
-        if blob[0] != _VERSION:
-            raise DecryptionError(f"unsupported envelope version {blob[0]}")
-        (wrapped_len,) = struct.unpack(">H", blob[1:3])
-        wrapped = blob[3 : 3 + wrapped_len]
-        nonce = blob[3 + wrapped_len : 3 + wrapped_len + _NONCE_BYTES]
-        ciphertext = blob[3 + wrapped_len + _NONCE_BYTES :]
+        wrapped, nonce, ciphertext = _parse_envelope(payload)
         dek = self._kms.decrypt(CiphertextBlob=wrapped, KeyId=self._key_id)["Plaintext"]
         try:
             return AESGCM(dek).decrypt(nonce, ciphertext, aad or None)
