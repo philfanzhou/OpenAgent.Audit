@@ -86,6 +86,11 @@ def _check_service_token(request: Request, token: str) -> None:
         raise HTTPException(status_code=401, detail="服务令牌无效")
 
 
+def _decrypt_failed() -> HTTPException:
+    """Build the one error raised when a ciphertext cannot be opened."""
+    return HTTPException(status_code=422, detail="解密失败（密文损坏或密钥不匹配）")
+
+
 def create_decrypt_app(deps: DecryptServiceDeps) -> FastAPI:
     app = FastAPI(title="openagent-audit decrypt-svc", docs_url=None, redoc_url=None)
 
@@ -108,7 +113,7 @@ def create_decrypt_app(deps: DecryptServiceDeps) -> FastAPI:
         except Exception:
             _record(deps, body.actor, body.session_user, "DECRYPT_FAILED",
                     body.entity_id, {"reason": "tampered_or_wrong_key"})
-            raise HTTPException(status_code=422, detail="解密失败（密文损坏或密钥不匹配）") from None
+            raise _decrypt_failed() from None
 
         _record(deps, body.actor, body.session_user, "DECRYPT_PERFORMED",
                 body.entity_id, {"entity_type": row.entity_type})
@@ -138,7 +143,7 @@ def create_decrypt_app(deps: DecryptServiceDeps) -> FastAPI:
         except Exception:
             _record(deps, body.actor, body.session_user, "DECRYPT_FAILED",
                     body.object_key, {"reason": "tampered_or_wrong_key"})
-            raise HTTPException(status_code=422, detail="解密失败（密文损坏或密钥不匹配）") from None
+            raise _decrypt_failed() from None
 
         _record(deps, body.actor, body.session_user, "MEDIA_DECRYPT_PERFORMED",
                 body.object_key, {})
