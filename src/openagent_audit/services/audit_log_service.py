@@ -18,6 +18,12 @@ def utcnow() -> datetime:
 
 
 class AuditLogService:
+    """Append-only, hash-chained audit log with a best-effort Loki copy.
+
+    The database entry is the system of record; the Loki push only mirrors
+    ids and action for real-time alerting and never carries values.
+    """
+
     def __init__(self, db, loki=None) -> None:
         self._db = db
         self._loki = loki if loki is not None else NullLokiClient()
@@ -33,6 +39,11 @@ class AuditLogService:
         detail: Mapping[str, object] | None = None,
         ts: datetime | None = None,
     ) -> AuditEntry:
+        """Append one hash-chained entry and mirror it to Loki.
+
+        The stored entry is the system of record; the Loki copy carries ids
+        and action only, never values.
+        """
         entry = self._db.append_audit(
             ts=ts or utcnow(),
             actor=actor,
@@ -57,9 +68,20 @@ class AuditLogService:
         return entry
 
     def list_entries(self, limit: int = 200, before_seq: int | None = None) -> list[AuditEntry]:
+        """Return the newest audit entries, optionally ending before a sequence number.
+
+        ``before_seq`` pages backwards through the log; ``limit`` caps the
+        number of returned entries.
+        """
         return self._db.list_audit(limit=limit, before_seq=before_seq)
 
     def verify(self) -> dict:
+        """Verify the hash chain over every stored entry.
+
+        Returns a dict with ``ok`` (whether the chain is intact),
+        ``first_bad_seq`` (the sequence number of the first broken entry,
+        or ``None``) and ``entries`` (the number of entries checked).
+        """
         from openagent_audit.vault.hashchain import verify_chain
 
         entries = self._db.iter_audit()
