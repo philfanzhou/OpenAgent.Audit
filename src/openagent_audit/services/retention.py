@@ -27,6 +27,8 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Protocol
 
+from openagent_audit.vault.models import _audit_entry_row
+
 _WATERMARK_KEY = "_watermark.json"
 # Archive bookkeeping: (cutoff of the last completed run, max seq seen then).
 # An entry is already archived iff ts < cutoff and seq <= max_seq — every
@@ -182,13 +184,9 @@ class RetentionJob:
         due.sort(key=lambda e: e.seq)
         lines = "\n".join(
             json.dumps(
-                {
-                    "seq": e.seq, "ts": e.ts.isoformat(), "actor": e.actor,
-                    "role": e.role, "action": e.action,
-                    "object_type": e.object_type, "object_id": e.object_id,
-                    "detail": e.detail, "prev_hash": e.prev_hash,
-                    "entry_hash": e.entry_hash,
-                },
+                # Same fields and order as the archive row; only the timestamp
+                # is rendered as ISO text in the manifest.
+                {**_audit_entry_row(e), "ts": e.ts.isoformat()},
                 ensure_ascii=False,
             )
             for e in due
