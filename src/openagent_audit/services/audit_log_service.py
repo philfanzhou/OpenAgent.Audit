@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 
 from openagent_audit.alerts.loki import NullLokiClient
-from openagent_audit.vault.models import AuditEntry
+from openagent_audit.vault.models import AuditEntry, _audit_entry_row
 
 
 def utcnow() -> datetime:
@@ -63,17 +63,7 @@ class AuditLogService:
         from openagent_audit.vault.hashchain import verify_chain
 
         entries = self._db.iter_audit()
-        ok, bad_seq = verify_chain(
-            [
-                {
-                    "seq": e.seq, "ts": e.ts, "actor": e.actor, "role": e.role,
-                    "action": e.action, "object_type": e.object_type,
-                    "object_id": e.object_id, "detail": e.detail,
-                    "prev_hash": e.prev_hash, "entry_hash": e.entry_hash,
-                }
-                for e in entries
-            ]
-        )
+        ok, bad_seq = verify_chain([_audit_entry_row(e) for e in entries])
         return {"ok": ok, "first_bad_seq": bad_seq, "entries": len(entries)}
 
 

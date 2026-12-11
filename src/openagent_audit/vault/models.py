@@ -58,3 +58,18 @@ class RestoreRequest:
     created_at: datetime | None = None
     decided_at: datetime | None = None
     reveal_expires_at: datetime | None = None
+
+
+def _audit_entry_row(entry: AuditEntry) -> dict:
+    """Project an audit entry onto the row shape shared across the audit plane.
+
+    The hash-chain verifier and the retention archive manifest must agree on
+    the field set *and* its order, so both build their row through here.
+    """
+    return {
+        "seq": entry.seq, "ts": entry.ts, "actor": entry.actor,
+        "role": entry.role, "action": entry.action,
+        "object_type": entry.object_type, "object_id": entry.object_id,
+        "detail": entry.detail, "prev_hash": entry.prev_hash,
+        "entry_hash": entry.entry_hash,
+    }
