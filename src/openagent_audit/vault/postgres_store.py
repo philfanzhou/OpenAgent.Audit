@@ -21,6 +21,26 @@ from openagent_audit.vault.models import (
     RestoreStatus,
 )
 
+# The audit_log columns every read below selects, in the order the rows are
+# mapped back into AuditEntry by _audit_entries().
+_AUDIT_SELECT = (
+    "SELECT seq, ts, actor, role, action, object_type, object_id, detail, "
+    "prev_hash, entry_hash FROM audit_log"
+)
+
+
+def _audit_entries(rows) -> list[AuditEntry]:
+    """Map audit_log rows (see _AUDIT_SELECT) into audit entries."""
+    return [
+        AuditEntry(
+            seq=r[0], ts=r[1], actor=r[2], role=r[3], action=r[4],
+            object_type=r[5], object_id=r[6],
+            detail=r[7] if isinstance(r[7], dict) else json.loads(r[7]),
+            prev_hash=r[8], entry_hash=r[9],
+        )
+        for r in rows
+    ]
+
 
 class PostgresAuditDatabase:
     def __init__(self, dsn: str, *, now=None, verify_schema: bool = True) -> None:
@@ -258,38 +278,21 @@ class PostgresAuditDatabase:
             q=q, from_ts=from_ts, to_ts=to_ts, role=role, action=action, before_seq=before_seq
         )
         query = (
-            "SELECT seq, ts, actor, role, action, object_type, object_id, detail, "
-            "prev_hash, entry_hash FROM audit_log"
+            _AUDIT_SELECT
             + where
             + " ORDER BY seq DESC LIMIT %s OFFSET %s"
         )
         params += [limit, offset]
         with self._connect() as conn:
             rows = conn.execute(query, params).fetchall()
-        return [
-            AuditEntry(
-                seq=r[0], ts=r[1], actor=r[2], role=r[3], action=r[4],
-                object_type=r[5], object_id=r[6],
-                detail=r[7] if isinstance(r[7], dict) else json.loads(r[7]),
-                prev_hash=r[8], entry_hash=r[9],
-            )
-            for r in rows
-        ]
+        return _audit_entries(rows)
 
     def iter_audit(self) -> list[AuditEntry]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT seq, ts, actor, role, action, object_type, object_id, detail, "
-                "prev_hash, entry_hash FROM audit_log ORDER BY seq ASC"
+                _AUDIT_SELECT + " ORDER BY seq ASC"
             ).fetchall()
-        return [
-            AuditEntry(
-                seq=r[0], ts=r[1], actor=r[2], role=r[3], action=r[4],
-                object_type=r[5], object_id=r[6], detail=r[7] if isinstance(r[7], dict) else json.loads(r[7]),
-                prev_hash=r[8], entry_hash=r[9],
-            )
-            for r in rows
-        ]
+        return _audit_entries(rows)
 
     def count_entities(self, q: str | None = None) -> int:
         query = "SELECT COUNT(*) FROM entity_ciphertext"
@@ -325,18 +328,10 @@ class PostgresAuditDatabase:
     def list_audit_older_than(self, cutoff: datetime) -> list[AuditEntry]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT seq, ts, actor, role, action, object_type, object_id, detail, "
-                "prev_hash, entry_hash FROM audit_log WHERE ts < %s ORDER BY seq ASC",
+                _AUDIT_SELECT + " WHERE ts < %s ORDER BY seq ASC",
                 (cutoff,),
             ).fetchall()
-        return [
-            AuditEntry(
-                seq=r[0], ts=r[1], actor=r[2], role=r[3], action=r[4],
-                object_type=r[5], object_id=r[6], detail=r[7] if isinstance(r[7], dict) else json.loads(r[7]),
-                prev_hash=r[8], entry_hash=r[9],
-            )
-            for r in rows
-        ]
+        return _audit_entries(rows)
 
     def list_audit_pending_archive(
         self, run_cutoff: datetime, since: datetime, max_seq: int
@@ -344,19 +339,11 @@ class PostgresAuditDatabase:
         """Bounded due-window query mirroring the SQLite store (see there)."""
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT seq, ts, actor, role, action, object_type, object_id, detail, "
-                "prev_hash, entry_hash FROM audit_log "
-                "WHERE ts < %s AND (ts >= %s OR seq > %s) ORDER BY seq ASC",
+                _AUDIT_SELECT
+                + " WHERE ts < %s AND (ts >= %s OR seq > %s) ORDER BY seq ASC",
                 (run_cutoff, since, max_seq),
             ).fetchall()
-        return [
-            AuditEntry(
-                seq=r[0], ts=r[1], actor=r[2], role=r[3], action=r[4],
-                object_type=r[5], object_id=r[6], detail=r[7] if isinstance(r[7], dict) else json.loads(r[7]),
-                prev_hash=r[8], entry_hash=r[9],
-            )
-            for r in rows
-        ]
+        return _audit_entries(rows)
 
     def max_audit_seq(self) -> int:
         with self._connect() as conn:
