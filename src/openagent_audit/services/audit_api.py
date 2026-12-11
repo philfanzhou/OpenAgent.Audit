@@ -90,6 +90,9 @@ _SSO_STATE_COOKIE = "openagent_audit_sso_state"
 # Secret for signing that cookie; generated per deployment.
 _SSO_STATE_SECRET_ENV = "AUDIT_SSO_STATE_SECRET"
 
+# Timestamp format used for every human-readable timestamp in the console.
+_TS_FORMAT = "%Y-%m-%d %H:%M:%S"
+
 # Search-first: unconditional browsing of the session list is allowed only up
 # to this many sessions; beyond it the UI demands a search/filter.
 BROWSE_THRESHOLD = 200
@@ -657,7 +660,7 @@ def create_audit_app(container: AppContainer) -> FastAPI:
             for key in ("last_ts", "first_ts"):
                 value = r.get(key)
                 if isinstance(value, datetime):
-                    r[key] = to_display(value, display_tz).strftime("%Y-%m-%d %H:%M:%S")
+                    r[key] = to_display(value, display_tz).strftime(_TS_FORMAT)
         return {
             "sessions": page_rows,
             **paging_meta(total, page, size),
@@ -688,7 +691,7 @@ def create_audit_app(container: AppContainer) -> FastAPI:
         for t in traces:
             d = _trace_dict(t)
             if t.timestamp is not None:
-                d["timestamp"] = to_display(t.timestamp, display_tz).strftime("%Y-%m-%d %H:%M:%S")
+                d["timestamp"] = to_display(t.timestamp, display_tz).strftime(_TS_FORMAT)
             trace_dicts.append(d)
         return {"session_id": session_id, "traces": trace_dicts}
 
@@ -709,7 +712,7 @@ def create_audit_app(container: AppContainer) -> FastAPI:
         for t in traces:
             s = _trace_summary(t)
             if t.timestamp is not None:
-                s["timestamp"] = to_display(t.timestamp, display_tz).strftime("%Y-%m-%d %H:%M:%S")
+                s["timestamp"] = to_display(t.timestamp, display_tz).strftime(_TS_FORMAT)
             summaries.append(s)
         return {"traces": summaries}
 
@@ -753,7 +756,7 @@ def create_audit_app(container: AppContainer) -> FastAPI:
                 {
                     "seq": e.seq,
                     "ts": e.ts.isoformat(),
-                    "ts_display": to_display(e.ts, display_tz).strftime("%Y-%m-%d %H:%M:%S"),
+                    "ts_display": to_display(e.ts, display_tz).strftime(_TS_FORMAT),
                     "actor": e.actor,
                     "role": e.role,
                     "role_label": ROLE_LABELS.get(e.role, e.role),

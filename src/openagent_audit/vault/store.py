@@ -31,6 +31,9 @@ def _utcnow() -> datetime:
 def _iso(dt: datetime | None) -> str | None:
     return dt.isoformat() if dt else None
 
+# Seconds to wait for a SQLite lock before raising "database is locked".
+_SQLITE_TIMEOUT_SECONDS = 30
+
 
 class SQLiteAuditDatabase:
     """Single-file implementation of the three audit-domain tables."""
@@ -44,7 +47,7 @@ class SQLiteAuditDatabase:
         self._lock = threading.RLock()
         self._mem_conn: sqlite3.Connection | None = None
         if self._memory:
-            self._mem_conn = sqlite3.connect(self._path, timeout=30, check_same_thread=False)
+            self._mem_conn = sqlite3.connect(self._path, timeout=_SQLITE_TIMEOUT_SECONDS, check_same_thread=False)
             self._mem_conn.row_factory = sqlite3.Row
             self._mem_conn.execute("PRAGMA foreign_keys = ON")
         self.init_schema()
@@ -57,7 +60,7 @@ class SQLiteAuditDatabase:
             with self._lock, self._mem_conn:
                 yield self._mem_conn
             return
-        with closing(sqlite3.connect(self._path, timeout=30)) as conn, conn:
+        with closing(sqlite3.connect(self._path, timeout=_SQLITE_TIMEOUT_SECONDS)) as conn, conn:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys = ON")
             yield conn
