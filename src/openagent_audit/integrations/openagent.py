@@ -35,21 +35,22 @@ from __future__ import annotations
 
 from typing import Any
 
+from openagent_audit.agent.instrument import AgentInstrument, LangfuseTraceSink
 from openagent_audit.bootstrap import (
+    build_db,
     build_langfuse_client_or_none,
     build_object_store,
     build_write_cipher,
 )
 from openagent_audit.config import Settings
 from openagent_audit.media.service import MediaService
+from openagent_audit.pii.engine import RuleBasedEngine
+from openagent_audit.pii.masking import MaskingPipeline, VaultWriter
 from openagent_audit.tracing.drop_monitor import DropMonitor
 
 
 def build_masking_pipeline(settings: Settings, db):
     """Write-side pipeline (cipher + vault writer + rule engine) from settings."""
-    from openagent_audit.pii.engine import RuleBasedEngine
-    from openagent_audit.pii.masking import MaskingPipeline, VaultWriter
-
     return MaskingPipeline(
         engine=RuleBasedEngine(),
         cipher=build_write_cipher(settings),
@@ -71,14 +72,10 @@ def attach_openagent(
     pass nothing and everything is built from ``AUDIT_*`` configuration.
     Returns an :class:`~openagent_audit.agent.instrument.AgentInstrument`.
     """
-    from openagent_audit.agent.instrument import AgentInstrument, LangfuseTraceSink
-
     settings = settings or Settings.from_env()
     drop_monitor = drop_monitor or DropMonitor()
 
     if db is None:
-        from openagent_audit.bootstrap import build_db
-
         db = build_db(settings)
     pipeline = build_masking_pipeline(settings, db)
 

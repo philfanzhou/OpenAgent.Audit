@@ -12,6 +12,8 @@ turns it off; an internal CA is meant to be *trusted*, not ignored.
 
 from __future__ import annotations
 
+import logging
+
 from openagent_audit.config import Settings
 
 
@@ -58,6 +60,4 @@ def warn_if_verification_disabled(settings: Settings | None, logger=None) -> Non
     if logger is not None:
         logger.warning(message)
     else:
-        import logging
-
         logging.getLogger("openagent_audit.tls").warning(message)
