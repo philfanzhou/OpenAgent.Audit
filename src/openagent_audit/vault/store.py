@@ -371,6 +371,30 @@ class SQLiteAuditDatabase:
             ).fetchall()
         return [self._audit_row(r) for r in rows]
 
+    def list_audit_pending_archive(
+        self, run_cutoff: datetime, since: datetime, max_seq: int
+    ) -> list[AuditEntry]:
+        """Entries still to archive, for the retention job.
+
+        An entry is due when it is older than *run_cutoff* and not already
+        covered by the last completed archive run: either its ``ts`` is at or
+        after the state cutoff *since* (so it was not yet due back then), or
+        it was appended afterwards with a higher ``seq`` (backdated insert).
+        The window stays bounded instead of rescanning the whole history.
+        """
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM audit_log WHERE ts < ? AND (ts >= ? OR seq > ?) "
+                "ORDER BY seq ASC",
+                (run_cutoff.isoformat(), since.isoformat(), max_seq),
+            ).fetchall()
+        return [self._audit_row(r) for r in rows]
+
+    def max_audit_seq(self) -> int:
+        with self._connect() as conn:
+            row = conn.execute("SELECT COALESCE(MAX(seq), 0) FROM audit_log").fetchone()
+        return int(row[0])
+
     @staticmethod
     def _audit_row(row: sqlite3.Row) -> AuditEntry:
         return AuditEntry(

@@ -338,6 +338,31 @@ class PostgresAuditDatabase:
             for r in rows
         ]
 
+    def list_audit_pending_archive(
+        self, run_cutoff: datetime, since: datetime, max_seq: int
+    ) -> list[AuditEntry]:
+        """Bounded due-window query mirroring the SQLite store (see there)."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT seq, ts, actor, role, action, object_type, object_id, detail, "
+                "prev_hash, entry_hash FROM audit_log "
+                "WHERE ts < %s AND (ts >= %s OR seq > %s) ORDER BY seq ASC",
+                (run_cutoff, since, max_seq),
+            ).fetchall()
+        return [
+            AuditEntry(
+                seq=r[0], ts=r[1], actor=r[2], role=r[3], action=r[4],
+                object_type=r[5], object_id=r[6], detail=r[7] if isinstance(r[7], dict) else json.loads(r[7]),
+                prev_hash=r[8], entry_hash=r[9],
+            )
+            for r in rows
+        ]
+
+    def max_audit_seq(self) -> int:
+        with self._connect() as conn:
+            row = conn.execute("SELECT COALESCE(MAX(seq), 0) FROM audit_log").fetchone()
+        return int(row[0])
+
     # -- restore requests -------------------------------------------------------
     def insert_restore_request(self, req: RestoreRequest) -> RestoreRequest:
         with self._connect() as conn:
