@@ -6,10 +6,11 @@ then step up to administrator where admin-only data (the audit log) is needed.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import pytest
 
 from openagent_audit.tracing.trace_store import ObservationRecord, TraceRecord
-from datetime import datetime, timezone
 
 
 @pytest.fixture()

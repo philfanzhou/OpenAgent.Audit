@@ -14,7 +14,7 @@ import pytest
 
 def _presidio_ready() -> bool:
     try:
-        import spacy  # noqa: F401
+        import spacy
 
         spacy.load("zh_core_web_sm")
         return True
