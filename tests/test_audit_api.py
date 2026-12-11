@@ -12,11 +12,15 @@ Model under test:
 from __future__ import annotations
 
 import json
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from openagent_audit.bootstrap import build_cipher, build_write_cipher
 from openagent_audit.config import Settings, UserEntry
+from openagent_audit.crypto.envelope import DecryptionError
 from openagent_audit.crypto.keys import generate_keypair
 from openagent_audit.services.audit_api import build_container, create_audit_app
 from tests.conftest import PASSPHRASE, seed_masked_conversation
@@ -199,6 +203,31 @@ def test_admin_can_logout(api_client, seeded):
 # ---------------------------------------------------------------------------
 # Reveal
 # ---------------------------------------------------------------------------
+
+
+def test_admin_reveals_records_across_pem_rotation(settings, tmp_path, db):
+    old_reader = build_cipher(settings)
+    old_writer = build_write_cipher(settings)
+    old = old_writer.seal("before", aad=b"old")
+    retired = tmp_path / "retired.pem"
+    Path(settings.local_private_key_path).rename(retired)
+    public, private = generate_keypair(PASSPHRASE)
+    Path(settings.public_key_path).write_bytes(public)
+    Path(settings.local_private_key_path).write_bytes(private)
+    new = build_write_cipher(settings).seal("after", aad=b"new")
+    with pytest.raises(DecryptionError):
+        old_reader.open(new, aad=b"new")
+    for entity, sealed in (("old", old), ("new", new)):
+        db.insert_entities([{"entity_id": entity, "entity_type": "TEST", "ciphertext": sealed}])
+
+    restarted = build_container(replace(settings, retired_private_key_paths=(str(retired),)))
+    with TestClient(create_audit_app(restarted), follow_redirects=False) as client:
+        _login(client)
+        _admin(client)
+        for entity, expected in (("old", "before"), ("new", "after")):
+            response = client.post(f"/v1/reveal/{entity}")
+            assert response.status_code == 200, response.text
+            assert response.json()["plaintext"] == expected
 
 
 def test_admin_reveal_returns_plaintext(api_client, container, seeded):

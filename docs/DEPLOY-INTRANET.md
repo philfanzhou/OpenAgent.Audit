@@ -548,3 +548,9 @@ curl -fsS -o /dev/null -w 'public=%{http_code}\n' https://agent.monolithicpower.
 docker network inspect openagent --format '{{range .Containers}}{{.Name}} {{end}}'
 docker network inspect openagent-audit --format '{{range .Containers}}{{.Name}} {{end}}'
 ```
+### 本地 PEM 正常轮换
+
+在 decrypt-svc 的只读密钥挂载中保留旧私钥（例如 `/keys/retired/2026-01.pem`），设置
+`AUDIT_RETIRED_PRIVATE_KEY_PATHS` 为逗号分隔的旧 PEM 路径。所有 PEM 使用当前配置的私钥口令。
+先部署同时持有新旧私钥的读取服务，再将写入方的公钥切换到新公钥，并重建相关容器。
+已有密文保持原格式。验证管理员可查看换钥前后的记录后，继续保管历史私钥至相关数据及备份的保留期结束。
