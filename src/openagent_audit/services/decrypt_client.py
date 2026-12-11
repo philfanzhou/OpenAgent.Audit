@@ -38,11 +38,18 @@ class HttpDecryptService:
         else:
             import httpx
 
+            # trust_env=False (also carried by the shared tls policy): httpx's
+            # trust_env reads the Windows registry / system proxy as well,
+            # which on a proxied workstation silently reroutes the internal
+            # decrypt call through the proxy (observed: 502 with an empty
+            # body, loopback upstream refused).
+            kwargs = dict(tls or {})
+            kwargs.setdefault("trust_env", False)
             self._client = httpx.Client(
                 base_url=base_url.rstrip("/"),
                 headers=self._auth_headers,
                 timeout=timeout,
-                **(tls or {}),
+                **kwargs,
             )
 
     def decrypt_entity(self, entity_id: str, *, actor: str, session_user: str) -> bytes:
@@ -62,6 +69,12 @@ class HttpDecryptService:
         )
         resp.raise_for_status()
         return resp.content
+
+    @property
+    def bypasses_host_proxy(self) -> bool:
+        """Contract check: the internal decrypt call must not honour host
+        proxy configuration (see the note in ``__init__``)."""
+        return getattr(self._client, "trust_env", False) is False
 
 
 class InProcessDecryptService:

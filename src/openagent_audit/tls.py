@@ -23,17 +23,24 @@ def httpx_tls_kwargs(settings: Settings | None) -> dict[str, object]:
     - ``AUDIT_TLS_VERIFY=false`` disables verification — a last resort that
       emits a warning at startup (see :func:`warn_if_verification_disabled`).
     - Otherwise the system bundle is used.
+    - ``trust_env=False`` everywhere: every service the audit plane calls
+      (decrypt-svc, Langfuse, Loki, the identity endpoint, the IdP) is an
+      internal, directly-addressed host. ``trust_env`` would also pick up the
+      *host* proxy configuration — on Windows that includes the registry
+      proxy, which silently reroutes internal calls through a local proxy
+      (observed: loopback upstreams refused with 502 / retries until client
+      timeout). Audit traffic must not depend on the operator's proxy.
     """
     if settings is None:
-        return {}
+        return {"trust_env": False}
 
     if not settings.tls_verify:
-        return {"verify": False}
+        return {"verify": False, "trust_env": False}
 
     if settings.ca_bundle_path:
-        return {"verify": settings.ca_bundle_path}
+        return {"verify": settings.ca_bundle_path, "trust_env": False}
 
-    return {}
+    return {"trust_env": False}
 
 
 def warn_if_verification_disabled(settings: Settings | None, logger=None) -> None:
