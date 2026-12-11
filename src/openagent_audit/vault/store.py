@@ -34,6 +34,12 @@ def _iso(dt: datetime | None) -> str | None:
 # Seconds to wait for a SQLite lock before raising "database is locked".
 _SQLITE_TIMEOUT_SECONDS = 30
 
+# Free-text filter shared by the restore-request listing and counting queries.
+# Five placeholders, in the order the caller binds them.
+_RESTORE_LIKE_CLAUSE = (
+    "(object_id LIKE ? OR reason LIKE ? OR requested_by LIKE ? OR approver LIKE ? OR id LIKE ?)"
+)
+
 
 class SQLiteAuditDatabase:
     """Single-file implementation of the three audit-domain tables."""
@@ -483,9 +489,7 @@ class SQLiteAuditDatabase:
             clauses.append("status = ?")
             params.append(status.value)
         if q:
-            clauses.append(
-                "(object_id LIKE ? OR reason LIKE ? OR requested_by LIKE ? OR approver LIKE ? OR id LIKE ?)"
-            )
+            clauses.append(_RESTORE_LIKE_CLAUSE)
             like = f"%{q}%"
             params += [like, like, like, like, like]
         if clauses:
@@ -508,9 +512,7 @@ class SQLiteAuditDatabase:
             clauses.append("status = ?")
             params.append(status.value)
         if q:
-            clauses.append(
-                "(object_id LIKE ? OR reason LIKE ? OR requested_by LIKE ? OR approver LIKE ? OR id LIKE ?)"
-            )
+            clauses.append(_RESTORE_LIKE_CLAUSE)
             like = f"%{q}%"
             params += [like, like, like, like, like]
         if clauses:
