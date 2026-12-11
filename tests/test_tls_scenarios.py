@@ -37,34 +37,39 @@ def keyed(tmp_path):
 class TestOutboundTlsPolicy:
     def test_default_uses_system_bundle(self):
         """Verification is on and no explicit bundle is passed by default."""
-        assert httpx_tls_kwargs(Settings()) == {}
+        assert httpx_tls_kwargs(Settings()) == {"trust_env": False}
 
     def test_custom_ca_bundle_is_used(self):
         settings = Settings(ca_bundle_path="/etc/audit/internal-ca.pem")
-        assert httpx_tls_kwargs(settings) == {"verify": "/etc/audit/internal-ca.pem"}
+        assert httpx_tls_kwargs(settings) == {
+            "verify": "/etc/audit/internal-ca.pem", "trust_env": False,
+        }
 
     def test_explicit_disable_disables_verification(self):
         settings = Settings(tls_verify=False, ca_bundle_path="/ignored.pem")
-        assert httpx_tls_kwargs(settings) == {"verify": False}
+        assert httpx_tls_kwargs(settings) == {"verify": False, "trust_env": False}
 
     @pytest.mark.parametrize(
         "env,expected",
         [
-            ({}, {}),
-            ({"AUDIT_CA_BUNDLE": "/ca.pem"}, {"verify": "/ca.pem"}),
-            ({"REQUESTS_CA_BUNDLE": "/req.pem"}, {"verify": "/req.pem"}),
-            ({"SSL_CERT_FILE": "/ssl.pem"}, {"verify": "/ssl.pem"}),
-            ({"AUDIT_CA_BUNDLE": "", "SSL_CERT_FILE": "/ssl.pem"}, {"verify": "/ssl.pem"}),
-            ({"AUDIT_TLS_VERIFY": "false"}, {"verify": False}),
-            ({"AUDIT_TLS_VERIFY": "off", "AUDIT_CA_BUNDLE": "/ca.pem"}, {"verify": False}),
-            ({"AUDIT_TLS_VERIFY": "true", "AUDIT_CA_BUNDLE": "/ca.pem"}, {"verify": "/ca.pem"}),
+            ({}, {"trust_env": False}),
+            ({"AUDIT_CA_BUNDLE": "/ca.pem"}, {"verify": "/ca.pem", "trust_env": False}),
+            ({"REQUESTS_CA_BUNDLE": "/req.pem"}, {"verify": "/req.pem", "trust_env": False}),
+            ({"SSL_CERT_FILE": "/ssl.pem"}, {"verify": "/ssl.pem", "trust_env": False}),
+            ({"AUDIT_CA_BUNDLE": "", "SSL_CERT_FILE": "/ssl.pem"},
+             {"verify": "/ssl.pem", "trust_env": False}),
+            ({"AUDIT_TLS_VERIFY": "false"}, {"verify": False, "trust_env": False}),
+            ({"AUDIT_TLS_VERIFY": "off", "AUDIT_CA_BUNDLE": "/ca.pem"},
+             {"verify": False, "trust_env": False}),
+            ({"AUDIT_TLS_VERIFY": "true", "AUDIT_CA_BUNDLE": "/ca.pem"},
+             {"verify": "/ca.pem", "trust_env": False}),
         ],
     )
     def test_environment_parsing(self, env, expected):
         assert httpx_tls_kwargs(Settings.from_env(env)) == expected
 
     def test_none_settings_is_a_noop(self):
-        assert httpx_tls_kwargs(None) == {}
+        assert httpx_tls_kwargs(None) == {"trust_env": False}
 
     def test_disabling_verification_emits_a_warning(self, caplog):
         import logging
@@ -129,6 +134,16 @@ class TestClientsAcceptTlsKwargs:
         # constructing the real client would need a network; assert the policy
         # is accepted without error when the caller injects one instead
         assert service is not None
+
+    def test_decrypt_client_ignores_host_proxy(self):
+        """The internal decrypt call must not be routed through whatever
+        proxy the host advertises (httpx trust_env also reads the Windows
+        registry; a proxied workstation otherwise breaks the decrypt path
+        and leaks the call to the proxy)."""
+        from openagent_audit.services.decrypt_client import HttpDecryptService
+
+        service = HttpDecryptService("http://127.0.0.1:8191", "tok")
+        assert service.bypasses_host_proxy is True
 
     def test_loki_client_forwards_verify(self):
         from openagent_audit.alerts.loki import LokiPushClient
