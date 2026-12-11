@@ -130,6 +130,7 @@ services:
       AUDIT_DB_URL: postgresql://decrypt_svc:${AUDIT_DECRYPT_PASSWORD:?}@audit-db:5432/openagent_audit
       AUDIT_SERVICE_TOKEN: ${AUDIT_SERVICE_TOKEN:?}
       AUDIT_KEY_PROVIDER: ${AUDIT_KEY_PROVIDER:-local}
+      AUDIT_RETIRED_PRIVATE_KEY_PATHS: ${AUDIT_RETIRED_PRIVATE_KEY_PATHS:-}
       AUDIT_PRIVATE_KEY_PATH: /keys/audit_private_key.pem
       AUDIT_PRIVATE_KEY_PASSPHRASE: ${AUDIT_PRIVATE_KEY_PASSPHRASE:-}
       AUDIT_PUBLIC_KEY_PATH: /keys/audit_public_key.pem

@@ -55,6 +55,7 @@ class LocalKeyProvider:
         if not isinstance(key, rsa.RSAPrivateKey):
             raise TypeError(f"expected RSA private key, got {type(key).__name__}")
         self._key = key
+        self._retired: tuple[LocalKeyProvider, ...] = ()
 
     @classmethod
     def from_file(cls, path: str, passphrase: str | None = None) -> LocalKeyProvider:
@@ -62,7 +63,22 @@ class LocalKeyProvider:
             pem = fh.read()
         return cls(pem, passphrase.encode("utf-8") if passphrase else None)
 
+    @classmethod
+    def from_files(cls, active_path: str, retired_paths: tuple[str, ...], passphrase: str | None):
+        active = cls.from_file(active_path, passphrase)
+        active._retired = tuple(cls.from_file(path, passphrase) for path in retired_paths)
+        return active
+
     def unwrap(self, wrapped: bytes) -> bytes:
+        # Version 1 envelopes have no key identifier. Try the active PEM first.
+        for provider in (self, *self._retired):
+            try:
+                return provider._decrypt(wrapped)
+            except ValueError:
+                continue
+        raise ValueError("no configured PEM could unwrap the DEK")
+
+    def _decrypt(self, wrapped: bytes) -> bytes:
         return self._key.decrypt(
             wrapped,
             padding.OAEP(mgf=padding.MGF1(algorithm=hashes.SHA256()), algorithm=hashes.SHA256(), label=None),

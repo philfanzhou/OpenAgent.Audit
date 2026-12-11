@@ -137,6 +137,7 @@ class Settings:
     # Key custody: "local" (PEM file held only by decrypt-svc) or "kms" (AWS KMS).
     key_provider: str = "local"
     local_private_key_path: str = ""
+    retired_private_key_paths: tuple[str, ...] = ()
     local_private_key_passphrase: str = ""
     aws_region: str = ""
     kms_key_id: str = ""
@@ -272,6 +273,7 @@ class Settings:
             test_session_minutes=int(e.get("AUDIT_TEST_SESSION_MINUTES", "60")),
             display_timezone=e.get("AUDIT_DISPLAY_TIMEZONE", "Asia/Shanghai"),
             key_provider=e.get("AUDIT_KEY_PROVIDER", "local"),
+            retired_private_key_paths=_csv_or_default(e.get("AUDIT_RETIRED_PRIVATE_KEY_PATHS"), ()),
             local_private_key_path=e.get("AUDIT_PRIVATE_KEY_PATH", ""),
             local_private_key_passphrase=e.get("AUDIT_PRIVATE_KEY_PASSPHRASE", ""),
             aws_region=e.get("AWS_REGION", ""),
