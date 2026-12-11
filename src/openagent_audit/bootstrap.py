@@ -78,17 +78,22 @@ def build_langfuse_client_or_none(settings: Settings, pipeline, drop_monitor=Non
     return build_langfuse_client(settings, pipeline, drop_monitor, **client_kwargs)
 
 
+def _build_s3_store(settings: Settings, bucket: str):
+    """S3-backed object store bound to *bucket* (media bucket or archive bucket)."""
+    from openagent_audit.media.objectstore import S3ObjectStore
+
+    return S3ObjectStore(
+        bucket,
+        endpoint_url=settings.s3_endpoint or None,
+        access_key=settings.s3_access_key or None,
+        secret_key=settings.s3_secret_key or None,
+        region=settings.aws_region or None,
+    )
+
+
 def build_object_store(settings: Settings):
     if settings.object_store == "s3":
-        from openagent_audit.media.objectstore import S3ObjectStore
-
-        return S3ObjectStore(
-            settings.media_bucket,
-            endpoint_url=settings.s3_endpoint or None,
-            access_key=settings.s3_access_key or None,
-            secret_key=settings.s3_secret_key or None,
-            region=settings.aws_region or None,
-        )
+        return _build_s3_store(settings, settings.media_bucket)
     from openagent_audit.media.objectstore import LocalObjectStore
 
     return LocalObjectStore(settings.object_store_root)
@@ -134,15 +139,7 @@ def build_archive_store(settings: Settings):
     """
     bucket = getattr(settings, "archive_bucket", "audit-archive")
     if settings.object_store == "s3":
-        from openagent_audit.media.objectstore import S3ObjectStore
-
-        return S3ObjectStore(
-            bucket,
-            endpoint_url=settings.s3_endpoint or None,
-            access_key=settings.s3_access_key or None,
-            secret_key=settings.s3_secret_key or None,
-            region=settings.aws_region or None,
-        )
+        return _build_s3_store(settings, bucket)
     from openagent_audit.media.objectstore import LocalObjectStore
 
     return LocalObjectStore(f"{settings.object_store_root}/archive")

@@ -328,6 +328,18 @@ def _first_attr(span: JsonDict, candidates: Iterable[str]) -> str | None:
     return None
 
 
+def _resolve_protect(pipeline, *, trace_id, session_id):
+    """Fallback masking callable for callers that supply no batch-aware one.
+
+    Every masking entry point falls back to a per-call pipeline write when the
+    caller passes ``protect=None``; this helper builds that callable once.
+    """
+    def protect(text: str):
+        return pipeline.protect(text, trace_id=trace_id, session_id=session_id)
+
+    return protect
+
+
 def mask_span(
     span: JsonDict,
     *,
@@ -347,11 +359,11 @@ def mask_span(
     pipeline write is used (the historical behaviour).
     """
     if protect is None:
-        trace_id = _hex_trace_id(span.get("traceId")) or span.get("traceId")
-        session_id_for_scope = _first_attr(span, session_attrs)
-
-        def protect(text: str):
-            return pipeline.protect(text, trace_id=trace_id, session_id=session_id_for_scope)
+        protect = _resolve_protect(
+            pipeline,
+            trace_id=_hex_trace_id(span.get("traceId")) or span.get("traceId"),
+            session_id=_first_attr(span, session_attrs),
+        )
 
     trace_id = _hex_trace_id(span.get("traceId")) or span.get("traceId")
     session_id = _first_attr(span, session_attrs)
@@ -441,8 +453,7 @@ def mask_resource_attrs(
 ) -> None:
     """Mask content attributes on the outer resource envelope."""
     if protect is None:
-        def protect(text: str):
-            return pipeline.protect(text, trace_id=trace_id, session_id=session_id)
+        protect = _resolve_protect(pipeline, trace_id=trace_id, session_id=session_id)
 
     for attr in _as_dicts(resource.get("attributes")):
         key = attr.get("key", "")
@@ -464,8 +475,7 @@ def mask_scope(
 ) -> None:
     """Mask scope-level name/version if they match content prefixes."""
     if protect is None:
-        def protect(text: str):
-            return pipeline.protect(text, trace_id=trace_id, session_id=session_id)
+        protect = _resolve_protect(pipeline, trace_id=trace_id, session_id=session_id)
 
     for field in ("name", "version"):
         value = scope.get(field)
