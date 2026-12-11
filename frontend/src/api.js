@@ -37,26 +37,27 @@ async function request(url, options = {}) {
   return body
 }
 
+// 查询串拼装：空值参数跳过，字段顺序与传入对象一致。
+function _toQuery(params) {
+  const qs = new URLSearchParams()
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== '') qs.set(k, v)
+  }
+  return qs.toString()
+}
+
 export const api = {
   me: () => request('/v1/me'),
   meta: () => request('/console/api/meta'),
   sessions: (params = {}) => {
-    const qs = new URLSearchParams()
-    for (const [k, v] of Object.entries(params)) {
-      if (v !== undefined && v !== null && v !== '') qs.set(k, v)
-    }
-    const q = qs.toString()
+    const q = _toQuery(params)
     return request('/v1/sessions' + (q ? '?' + q : ''))
   },
   session: (id) => request(`/v1/sessions/${encodeURIComponent(id)}`),
   // 仅管理员：导出链路计数 + 审计域库存 + 生效配置。
   metrics: () => request('/internal/metrics'),
   auditLog: (params = {}) => {
-    const qs = new URLSearchParams()
-    for (const [k, v] of Object.entries(params)) {
-      if (v !== undefined && v !== null && v !== '') qs.set(k, v)
-    }
-    const q = qs.toString()
+    const q = _toQuery(params)
     return request('/v1/audit-log' + (q ? '?' + q : ''))
   },
   reveal: (entityId) =>

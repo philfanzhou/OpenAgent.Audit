@@ -44,15 +44,20 @@ class TraceRecord:
     observations: tuple[ObservationRecord, ...] = ()
 
 
+def _parse_iso(raw) -> datetime | None:
+    """Parse an ISO-8601 timestamp, tolerating a trailing ``Z``."""
+    try:
+        return datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
 def _parse_timestamp(raw) -> datetime | None:
     if isinstance(raw, datetime):
         return raw
     if not raw:
         return None
-    try:
-        return datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
-    except ValueError:
-        return None
+    return _parse_iso(raw)
 
 
 def _stringify_io(value):
@@ -217,10 +222,7 @@ class LocalTraceStore:
 def _parse_obs_time(raw_ts) -> datetime | None:
     if not raw_ts:
         return None
-    try:
-        return datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
-    except ValueError:
-        return None
+    return _parse_iso(raw_ts)
 
 
 def _new_session_entry(sid: str, user_id: str) -> dict:
