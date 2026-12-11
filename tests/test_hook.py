@@ -5,16 +5,16 @@ from __future__ import annotations
 import pytest
 
 pytest.importorskip("langfuse.types", reason="optional [langfuse] extra not installed")
-from langfuse.types import (  # noqa: E402
+from langfuse.types import (
     MaskOtelSpansParams,
     OtelSpanData,
     OtelSpanIdentifier,
 )
 
-from openagent_audit.pii.masking import MaskingPipeline, VaultWriter  # noqa: E402
-from openagent_audit.tracing.drop_monitor import DropMonitor  # noqa: E402
-from openagent_audit.tracing.hook import build_mask_otel_spans, mask_attribute_map  # noqa: E402
-from tests.conftest import VALID_EMAIL, VALID_ID, VALID_PHONE  # noqa: E402
+from openagent_audit.pii.masking import MaskingPipeline, VaultWriter
+from openagent_audit.tracing.drop_monitor import DropMonitor
+from openagent_audit.tracing.hook import build_mask_otel_spans, mask_attribute_map
+from tests.conftest import VALID_EMAIL, VALID_ID, VALID_PHONE
 
 PREFIXES = ("langfuse.observation.input", "langfuse.observation.output", "gen_ai.prompt")
 

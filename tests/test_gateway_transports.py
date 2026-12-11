@@ -141,7 +141,7 @@ def test_counters_are_stable_under_concurrency():
             for _ in range(200):
                 counters.record_batch_received()
                 counters.record_spans_masked(2)
-        except BaseException as exc:  # noqa: BLE001 - surfaced below
+        except BaseException as exc:
             errors.append(exc)
 
     threads = [threading.Thread(target=hammer) for _ in range(8)]

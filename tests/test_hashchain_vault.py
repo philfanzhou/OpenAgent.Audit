@@ -5,10 +5,8 @@ from __future__ import annotations
 import threading
 from datetime import datetime, timedelta, timezone
 
-import pytest
-
 from openagent_audit.vault.hashchain import GENESIS_HASH, canonical_entry, entry_hash, verify_chain
-from openagent_audit.vault.models import EntityCiphertextRow, RestoreRequest, RestoreStatus
+from openagent_audit.vault.models import RestoreRequest, RestoreStatus
 from openagent_audit.vault.store import SQLiteAuditDatabase
 
 NOW = datetime(2026, 10, 20, 12, 0, 0, tzinfo=timezone.utc)

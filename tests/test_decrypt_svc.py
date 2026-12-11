@@ -21,7 +21,6 @@ from openagent_audit.services import decrypt_app, decrypt_svc
 from openagent_audit.services.audit_log_service import AuditLogService
 from openagent_audit.services.decrypt_client import HttpDecryptService
 from openagent_audit.services.decrypt_svc import DecryptServiceDeps, create_decrypt_app
-from openagent_audit.vault.store import SQLiteAuditDatabase
 
 SERVICE_TOKEN = "svc-token"
 

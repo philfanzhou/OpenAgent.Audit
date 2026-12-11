@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from openagent_audit.config import (
     DEFAULT_AGENT_ATTRS,
     DEFAULT_CONTENT_PREFIXES,
@@ -23,7 +25,6 @@ from openagent_audit.config import (
     DEFAULT_USER_ATTRS,
 )
 from openagent_audit.gateway.otlp import process_otlp_payload
-import pytest
 
 PHONE = "13812345678"
 
@@ -114,4 +115,4 @@ def test_agent_is_promoted_for_the_console():
     assert promoted[0]["value"]["stringValue"] == "agent:cs-bot"
 
 
-import pytest  # noqa: E402  (fixture 依赖 pytest，放底部导入亦可)
+import pytest

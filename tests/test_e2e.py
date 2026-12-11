@@ -11,12 +11,11 @@ from __future__ import annotations
 import base64
 import json
 import sqlite3
-from datetime import datetime, timezone
 
 import pytest
+from fastapi.testclient import TestClient
 
 from openagent_audit.agent.instrument import AgentInstrument, LocalTraceSink
-from openagent_audit.media.objectstore import LocalObjectStore
 from openagent_audit.media.service import MediaService
 from openagent_audit.pii.masking import MaskingPipeline, VaultWriter
 from openagent_audit.services.audit_api import build_container, create_audit_app
@@ -26,7 +25,6 @@ from openagent_audit.tracing.trace_store import (
     ObservationRecord,
     TraceRecord,
 )
-from fastapi.testclient import TestClient
 
 PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
@@ -119,7 +117,7 @@ def _find_entity_by_plaintext(world, plaintext: str) -> str:
 
 
 def test_full_plane(world):
-    client, container = world["client"], world["container"]
+    client = world["client"]
     refs = _ingest(world)
     assert len(refs) == 1
 

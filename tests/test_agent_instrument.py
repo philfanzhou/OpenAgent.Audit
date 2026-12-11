@@ -9,7 +9,6 @@ from openagent_audit.agent.instrument import AgentInstrument, LocalTraceSink
 from openagent_audit.media.objectstore import LocalObjectStore
 from openagent_audit.media.service import MediaService
 from openagent_audit.tracing.hook import mask_attribute_map
-from openagent_audit.tracing.trace_store import LocalTraceStore
 from tests.conftest import VALID_EMAIL, VALID_PHONE
 
 PNG = base64.b64decode(

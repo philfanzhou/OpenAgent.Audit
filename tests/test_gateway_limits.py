@@ -9,7 +9,6 @@ it beyond the shared token holder.
 
 from __future__ import annotations
 
-import pytest
 from fastapi.testclient import TestClient
 
 from openagent_audit.config import Settings

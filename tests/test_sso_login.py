@@ -13,8 +13,8 @@ tampered state, or a network failure all render an error instead of raising.
 from __future__ import annotations
 
 import base64
-import json
 import hashlib
+import json
 import urllib.parse
 
 import httpx
@@ -259,16 +259,10 @@ class TestExchange:
             await client.exchange_and_identify(BASE, "code", "verifier")
 
     async def test_no_usable_claim_fails(self):
-        mock = MockSso(userinfo={"email": "only@corp.com"} | {"nothing": 1})
-        client = _client(mock)
-
-        # email is a valid fallback, so this must NOT fail; use a claims set
-        # with none of the supported identifiers instead.
-        mock2 = MockSso(userinfo={"nickname": "nick"})
-        client2 = _client(mock2)
+        client = _client(MockSso(userinfo={"nickname": "nick"}))
 
         with pytest.raises(SsoError):
-            await client2.exchange_and_identify(BASE, "code", "verifier")
+            await client.exchange_and_identify(BASE, "code", "verifier")
 
     async def test_service_error_degrades(self):
         mock = MockSso(status=500)
