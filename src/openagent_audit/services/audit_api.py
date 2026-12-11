@@ -62,6 +62,7 @@ from openagent_audit.services.auth import (
     IdentityResolver,
     LoginThrottle,
     Principal,
+    Session,
     SessionStore,
     check,
     verify_password_hash,
@@ -408,6 +409,26 @@ def display_range_to_utc(
     return parse(from_ts), parse(to_ts)
 
 
+def _record_admin_login(container: AppContainer, settings: Settings, session: Session) -> None:
+    """Append the ``ADMIN_LOGIN`` audit entry for a successful admin unlock.
+
+    The JSON endpoint and the console form record the same event with the
+    same fields, so both call this one builder.
+    """
+    container.audit.append(
+        actor=settings.admin_username,
+        role=ROLE_ADMIN,
+        action="ADMIN_LOGIN",
+        object_type="admin",
+        object_id=settings.admin_username,
+        detail={
+            "session_user": session.principal.username,
+            "unlock_minutes": settings.admin_session_minutes,
+            "cooldown_minutes": settings.admin_cooldown_minutes,
+        },
+    )
+
+
 # ---------------------------------------------------------------------------
 # App
 # ---------------------------------------------------------------------------
@@ -638,18 +659,7 @@ def create_audit_app(container: AppContainer) -> FastAPI:
             waiting = container.sessions.admin_cooldown_remaining(session.principal.username)
             raise HTTPException(status_code=429, detail=_cooldown_message(waiting))
 
-        container.audit.append(
-            actor=settings.admin_username,
-            role=ROLE_ADMIN,
-            action="ADMIN_LOGIN",
-            object_type="admin",
-            object_id=settings.admin_username,
-            detail={
-                "session_user": session.principal.username,
-                "unlock_minutes": settings.admin_session_minutes,
-                "cooldown_minutes": settings.admin_cooldown_minutes,
-            },
-        )
+        _record_admin_login(container, settings, session)
         return {
             "username": upgraded.principal.username,
             "role": upgraded.principal.role,
@@ -1328,18 +1338,7 @@ def create_audit_app(container: AppContainer) -> FastAPI:
                 status_code=429,
             )
 
-        container.audit.append(
-            actor=settings.admin_username,
-            role=ROLE_ADMIN,
-            action="ADMIN_LOGIN",
-            object_type="admin",
-            object_id=settings.admin_username,
-            detail={
-                "session_user": session.principal.username,
-                "unlock_minutes": settings.admin_session_minutes,
-                "cooldown_minutes": settings.admin_cooldown_minutes,
-            },
-        )
+        _record_admin_login(container, settings, session)
         return RedirectResponse("/ui/sessions", status_code=302)
 
     @app.get("/ui/admin/login", response_class=HTMLResponse)
