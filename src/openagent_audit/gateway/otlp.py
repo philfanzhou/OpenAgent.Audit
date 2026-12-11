@@ -614,8 +614,6 @@ def _hex_trace_id(raw, size=16) -> str | None:
     """
     if not isinstance(raw, str) or not raw:
         return None
-    import base64
-    import binascii
 
     stripped = raw.strip()
     if len(stripped) == size * 2 and all(c in "0123456789abcdefABCDEF" for c in stripped):
