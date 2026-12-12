@@ -4,6 +4,7 @@ import { useRouter, useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { api } from '../api'
 import { setPrincipal } from '../store'
+import { SESSIONS_PATH } from '../routePaths'
 
 const router = useRouter()
 const route = useRoute()
@@ -36,7 +37,7 @@ async function testLogin() {
     const me = await api.loginTest(username.value, password.value)
     setPrincipal({ ...me, can_step_up_to_admin: me.role === 'user' })
     ElMessage.success('登录成功')
-    router.push(route.query.redirect || '/sessions')
+    router.push(route.query.redirect || SESSIONS_PATH)
   } catch (err) {
     ElMessage.error(err.message)
   } finally {
@@ -54,7 +55,7 @@ async function tokenLogin() {
     const me = await api.loginToken(accessToken.value.trim())
     setPrincipal(me)
     ElMessage.success(`登录成功：${me.username}`)
-    router.push(route.query.redirect || '/sessions')
+    router.push(route.query.redirect || SESSIONS_PATH)
   } catch (err) {
     ElMessage.error(err.message || '登录失败')
   } finally {
