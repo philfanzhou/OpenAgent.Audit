@@ -14,6 +14,13 @@ import httpx
 
 
 class LokiPushClient:
+    """Best-effort fan-out of audit-event copies to Loki.
+
+    Only low-cardinality labels become stream labels; the JSON line carries
+    ids and action metadata, never entity values. Push failures are counted
+    in ``push_failures`` instead of being raised.
+    """
+
     def __init__(self, url: str, labels: dict[str, str] | None = None, client=None, timeout: float = 5.0, tls: dict | None = None) -> None:
         if client is not None:
             self._client = client

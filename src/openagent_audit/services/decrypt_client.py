@@ -26,6 +26,12 @@ class DecryptGateway(Protocol):
 
 
 class HttpDecryptService:
+    """Client for the separately deployed decrypt-svc.
+
+    The service holds the private key and records who triggered each
+    decryption, so every call carries the administrator's identity.
+    """
+
     def __init__(
         self,
         base_url: str,
