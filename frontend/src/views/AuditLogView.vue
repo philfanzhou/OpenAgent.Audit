@@ -2,6 +2,7 @@
 import { ref, computed, onMounted, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api } from '../api'
+import { createPager } from '../pager'
 import { auth } from '../store'
 
 const loading = ref(true)
@@ -52,10 +53,7 @@ async function load() {
   }
 }
 
-function search() {
-  page.value = 1
-  load()
-}
+const { search, jump } = createPager({ page, totalPages, jumpTo, load })
 
 function reset() {
   q.value = ''
@@ -63,17 +61,6 @@ function reset() {
   role.value = ''
   action.value = ''
   page.value = 1
-  load()
-}
-
-function jump() {
-  const n = parseInt(jumpTo.value, 10)
-  if (!n || n < 1 || n > totalPages.value) {
-    ElMessage.warning(`请输入 1 ~ ${totalPages.value} 之间的页码`)
-    return
-  }
-  jumpTo.value = ''
-  page.value = n
   load()
 }
 
