@@ -66,13 +66,15 @@ const hasDanger = computed(() =>
   CARDS.some((c) => c.danger && (data.value?.drops?.[c.key] ?? 0) > 0)
 )
 
-function drop(key) {
-  const v = data.value?.drops?.[key]
+// 指标取值：null / undefined 统一显示为占位符。
+function _displayValue(v) {
   return v === null || v === undefined ? '—' : v
 }
+function drop(key) {
+  return _displayValue(data.value?.drops?.[key])
+}
 function inv(key) {
-  const v = data.value?.inventory?.[key]
-  return v === null || v === undefined ? '—' : v
+  return _displayValue(data.value?.inventory?.[key])
 }
 </script>
 
