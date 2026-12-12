@@ -15,6 +15,21 @@ from openagent_audit.pii.recognizers import (
     resolve_overlaps,
 )
 
+# Backend identifiers accepted by ``create_engine``.
+_RULES_BACKEND = "rules"
+_PRESIDIO_BACKEND = "presidio"
+
+# Presidio / spaCy wiring for the optional ``presidio-analyzer`` extra.
+_DEFAULT_LANGUAGE = "zh"
+_PRESIDIO_NLP_ENGINE = "spacy"
+_PRESIDIO_SPACY_MODEL = "zh_core_web_sm"
+
+# The checksum-validated CN mobile recognizer added to the Presidio registry.
+_CN_PHONE_ENTITY = "CN_PHONE"
+_CN_PHONE_PATTERN_NAME = "cn-mobile"
+_CN_PHONE_PATTERN = r"(?<!\d)1[3-9]\d{9}(?!\d)"
+_CN_PHONE_SCORE = 0.95
+
 
 class DetectionEngine(Protocol):
     def detect(self, text: str) -> Sequence[Span]: ...
@@ -47,7 +62,7 @@ class PresidioEngine:
     (``zh_core_web_sm``).
     """
 
-    def __init__(self, language: str = "zh") -> None:
+    def __init__(self, language: str = _DEFAULT_LANGUAGE) -> None:
         try:
             from presidio_analyzer import AnalyzerEngine
             from presidio_analyzer.nlp_engine import NlpEngineProvider
@@ -59,8 +74,8 @@ class PresidioEngine:
 
         nlp = NlpEngineProvider(
             nlp_configuration={
-                "nlp_engine_name": "spacy",
-                "models": [{"lang_code": language, "model_name": "zh_core_web_sm"}],
+                "nlp_engine_name": _PRESIDIO_NLP_ENGINE,
+                "models": [{"lang_code": language, "model_name": _PRESIDIO_SPACY_MODEL}],
             }
         )
         self._analyzer = AnalyzerEngine(nlp_engine=nlp.create_engine(), supported_languages=[language])
@@ -73,9 +88,9 @@ class PresidioEngine:
 
         self._analyzer.registry.add_recognizer(
             PatternRecognizer(
-                supported_entity="CN_PHONE",
+                supported_entity=_CN_PHONE_ENTITY,
                 supported_language=self._language,
-                patterns=[Pattern("cn-mobile", r"(?<!\d)1[3-9]\d{9}(?!\d)", 0.95)],
+                patterns=[Pattern(_CN_PHONE_PATTERN_NAME, _CN_PHONE_PATTERN, _CN_PHONE_SCORE)],
             )
         )
 
@@ -96,9 +111,9 @@ class PresidioEngine:
         return resolve_overlaps(spans)
 
 
-def create_engine(backend: str = "rules") -> DetectionEngine:
-    if backend == "rules":
+def create_engine(backend: str = _RULES_BACKEND) -> DetectionEngine:
+    if backend == _RULES_BACKEND:
         return RuleBasedEngine()
-    if backend == "presidio":
+    if backend == _PRESIDIO_BACKEND:
         return PresidioEngine()
     raise ValueError(f"unknown PII backend {backend!r}; expected 'rules' or 'presidio'")

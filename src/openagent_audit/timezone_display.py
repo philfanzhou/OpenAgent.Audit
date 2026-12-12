@@ -37,6 +37,10 @@ _KNOWN_OFFSETS: dict[str, int] = {
 
 _OFFSET_RE = re.compile(r"^(?:UTC|GMT)?\s*([+-])(\d{1,2})(?::?(\d{2}))?$", re.IGNORECASE)
 
+# Unit conversions used when rendering a zone label.
+_SECONDS_PER_MINUTE = 60
+_MINUTES_PER_HOUR = 60
+
 
 def resolve_timezone(name: str | None) -> tzinfo:
     """Return a tzinfo for *name*, degrading gracefully.
@@ -84,9 +88,9 @@ def zone_label(tz: tzinfo) -> str:
     """Short, stable label for the zone, e.g. ``CST+08:00``."""
     now = datetime.now(tz)
     offset = now.utcoffset() or timedelta(0)
-    total_minutes = int(offset.total_seconds() // 60)
+    total_minutes = int(offset.total_seconds() // _SECONDS_PER_MINUTE)
     sign = "+" if total_minutes >= 0 else "-"
-    hours, minutes = divmod(abs(total_minutes), 60)
+    hours, minutes = divmod(abs(total_minutes), _MINUTES_PER_HOUR)
     name = now.tzname() or "UTC"
     offset_label = f"{sign}{hours:02d}:{minutes:02d}"
     if name.endswith(offset_label):
