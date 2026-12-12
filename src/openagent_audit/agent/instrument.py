@@ -26,6 +26,8 @@ from openagent_audit.tracing.trace_store import ObservationRecord, TraceRecord
 
 
 class SpanHandle(Protocol):
+    """Minimal span contract used by the agent instrumentation layer."""
+
     def set_attribute(self, key: str, value: object) -> None: ...
     def end(self) -> None: ...
 
@@ -39,6 +41,8 @@ class TraceSink(Protocol):
 
 
 class TraceHandle(Protocol):
+    """Minimal trace contract: child spans/generations plus a final ``end``."""
+
     def add_span(self, name: str, *, input: object = None, output: object = None) -> SpanHandle: ...
     def add_generation(
         self, name: str, *, model: str, input: object = None, output: object = None,
@@ -158,6 +162,12 @@ class LangfuseTraceSink:
 
 
 class AgentInstrument:
+    """Agent-side write path: media replacement plus trace recording.
+
+    It deliberately does not mask prompt/completion text here: the export
+    hook masks in the background export thread, fail-closed.
+    """
+
     def __init__(self, sink: TraceSink, media: MediaService | None = None) -> None:
         self._sink = sink
         self._media = media
