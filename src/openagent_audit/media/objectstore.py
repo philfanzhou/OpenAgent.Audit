@@ -15,6 +15,14 @@ from typing import Protocol
 
 
 class ObjectStore(Protocol):
+    """Minimal contract for the object-storage backends.
+
+    Keys address the *ciphertext* objects (the client encrypts before this
+    layer is involved); ``retention_days`` requests a retention window
+    (the S3 backend enforces it via Object Lock, the filesystem backend
+    ignores it).
+    """
+
     def put(self, key: str, data: bytes, *, retention_days: int | None = None) -> None: ...
     def get(self, key: str) -> bytes: ...
     def delete(self, key: str) -> None: ...
