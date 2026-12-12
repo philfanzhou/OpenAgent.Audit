@@ -61,6 +61,11 @@ function isPreviewableText(mime) {
   return /^(text\/|application\/(json|xml|javascript|x-yaml|sql))/.test(mime || '')
 }
 
+// 预览弹窗状态：图片 / 文本 / 二进制三个分支字段一致，只有 kind 与 text 不同。
+function _previewState(kind, url, text, name) {
+  return { visible: true, loading: false, kind, url, text, name }
+}
+
 async function openMedia(seg) {
   if (seg.url === '-') {
     ElMessage.info('该附件未进入审计存档（超过单文件大小上限），仅保留元数据。')
@@ -89,13 +94,13 @@ async function openMedia(seg) {
     const blob = await resp.blob()
     const objectUrl = URL.createObjectURL(blob)
     if ((seg.mime || '').startsWith('image/')) {
-      mediaPreview.value = { visible: true, loading: false, kind: 'image', url: objectUrl, text: '', name: seg.name }
+      mediaPreview.value = _previewState('image', objectUrl, '', seg.name)
     } else if (isPreviewableText(seg.mime)) {
       // 上限保护：超大文本不整体渲染
       const text = blob.size <= 2 * 1024 * 1024 ? await blob.text() : '（文本超过 2 MB，请下载后查看）'
-      mediaPreview.value = { visible: true, loading: false, kind: 'text', url: objectUrl, text, name: seg.name }
+      mediaPreview.value = _previewState('text', objectUrl, text, seg.name)
     } else {
-      mediaPreview.value = { visible: true, loading: false, kind: 'binary', url: objectUrl, text: '', name: seg.name }
+      mediaPreview.value = _previewState('binary', objectUrl, '', seg.name)
     }
   } catch (err) {
     ElMessage.error(err.message || '加载附件失败')
