@@ -248,6 +248,14 @@ class protect_batch:
 
 
 class MaskingPipeline:
+    """Mask text and (optionally) persist the sealed entities in the vault.
+
+    Detection results are cached per text hash, while entity IDs and
+    ciphertext are regenerated on every call. Without a cipher or a vault
+    writer the pipeline still masks the text but persists nothing; ``batch()``
+    collects several fields into one atomic vault write.
+    """
+
     def __init__(
         self,
         engine: DetectionEngine | None = None,
