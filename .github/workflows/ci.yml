@@ -76,6 +76,15 @@ jobs:
       - name: Build console
         run: npm run build
 
+      # The image copies frontend/dist verbatim and the release workflow does not
+      # rebuild the console, so a committed bundle that no longer matches the
+      # sources would ship silently. Fail here instead. This step runs from the
+      # repository root: the job default working directory is frontend/, where the
+      # pathspec frontend/dist matches nothing and the check would always pass.
+      - name: Verify the committed console bundle matches the build
+        working-directory: ${{ github.workspace }}
+        run: git diff --exit-code -- frontend/dist
+
   container:
     name: Container image build
     runs-on: ubuntu-latest
