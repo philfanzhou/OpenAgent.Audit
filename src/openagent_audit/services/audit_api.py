@@ -447,6 +447,29 @@ def _record_admin_login(container: AppContainer, settings: Settings, session: Se
     )
 
 
+def _record_admin_login_blocked(
+    container: AppContainer, session: Session, object_id: str,
+    *, reason: str, retry_after: float,
+) -> None:
+    """Append an ADMIN_LOGIN_BLOCKED entry for a refused admin step-up.
+
+    Both the JSON endpoint and the console form refuse a login during the
+    cooldown or the failure throttle; only the recorded object id differs.
+    """
+    container.audit.append(
+        actor=session.principal.username,
+        role=session.principal.role,
+        action="ADMIN_LOGIN_BLOCKED",
+        object_type="admin",
+        object_id=object_id,
+        detail={
+            "session_user": session.principal.username,
+            "retry_after_seconds": retry_after,
+            "reason": reason,
+        },
+    )
+
+
 # ---------------------------------------------------------------------------
 # App
 # ---------------------------------------------------------------------------
@@ -600,17 +623,8 @@ def create_audit_app(container: AppContainer) -> FastAPI:
 
         waiting = container.sessions.admin_cooldown_remaining(session.principal.username)
         if waiting > 0:
-            container.audit.append(
-                actor=session.principal.username,
-                role=session.principal.role,
-                action="ADMIN_LOGIN_BLOCKED",
-                object_type="admin",
-                object_id=settings.admin_username,
-                detail={
-                    "session_user": session.principal.username,
-                    "retry_after_seconds": waiting,
-                    "reason": "cooldown",
-                },
+            _record_admin_login_blocked(
+                container, session, settings.admin_username, reason="cooldown", retry_after=waiting
             )
             raise HTTPException(status_code=429, detail=_cooldown_message(waiting))
 
@@ -620,17 +634,9 @@ def create_audit_app(container: AppContainer) -> FastAPI:
         akey = f"admin:{session.principal.username}"
         throttled = container.login_throttle.retry_after(akey)
         if throttled > 0:
-            container.audit.append(
-                actor=session.principal.username,
-                role=session.principal.role,
-                action="ADMIN_LOGIN_BLOCKED",
-                object_type="admin",
-                object_id=settings.admin_username,
-                detail={
-                    "session_user": session.principal.username,
-                    "retry_after_seconds": throttled,
-                    "reason": "failure_throttle",
-                },
+            _record_admin_login_blocked(
+                container, session, settings.admin_username,
+                reason="failure_throttle", retry_after=throttled
             )
             raise HTTPException(
                 status_code=429,
@@ -1224,17 +1230,8 @@ def create_audit_app(container: AppContainer) -> FastAPI:
         # cannot use the form as a credential oracle.
         waiting = container.sessions.admin_cooldown_remaining(session.principal.username)
         if waiting > 0:
-            container.audit.append(
-                actor=session.principal.username,
-                role=session.principal.role,
-                action="ADMIN_LOGIN_BLOCKED",
-                object_type="admin",
-                object_id=username[:200],
-                detail={
-                    "session_user": session.principal.username,
-                    "retry_after_seconds": waiting,
-                    "reason": "cooldown",
-                },
+            _record_admin_login_blocked(
+                container, session, username[:200], reason="cooldown", retry_after=waiting
             )
             return render(
                 request,
@@ -1251,17 +1248,8 @@ def create_audit_app(container: AppContainer) -> FastAPI:
         akey = f"admin:{session.principal.username}"
         throttled = container.login_throttle.retry_after(akey)
         if throttled > 0:
-            container.audit.append(
-                actor=session.principal.username,
-                role=session.principal.role,
-                action="ADMIN_LOGIN_BLOCKED",
-                object_type="admin",
-                object_id=username[:200],
-                detail={
-                    "session_user": session.principal.username,
-                    "retry_after_seconds": throttled,
-                    "reason": "failure_throttle",
-                },
+            _record_admin_login_blocked(
+                container, session, username[:200], reason="failure_throttle", retry_after=throttled
             )
             return render(
                 request,
