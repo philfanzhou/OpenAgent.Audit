@@ -998,6 +998,17 @@ def create_audit_app(container: AppContainer) -> FastAPI:
     def _sso_state_secret() -> str:
         return _state_secret
 
+    def _render_sso_error(request: Request, message: str, status_code: int) -> Response:
+        """Re-render the login page with an SSO failure banner."""
+        return render(
+            request,
+            "login.html",
+            error=message,
+            test_username=settings.test_username,
+            show_test_login=True,
+            status_code=status_code,
+        )
+
     @app.get("/ui/login/sso/start")
     async def ui_sso_start(request: Request):
         """Begin the SSO round trip: state cookie + 302 to the authorize URL."""
@@ -1009,14 +1020,7 @@ def create_audit_app(container: AppContainer) -> FastAPI:
         try:
             url, state, verifier = await container.sso.authorization_url(base_url)
         except SsoError as exc:
-            return render(
-                request,
-                "login.html",
-                error=str(exc),
-                test_username=settings.test_username,
-                show_test_login=True,
-                status_code=502,
-            )
+            return _render_sso_error(request, str(exc), 502)
 
         response = RedirectResponse(url, status_code=302)
         # Signed, short-lived cookies bind the round trip to this browser.
@@ -1042,50 +1046,28 @@ def create_audit_app(container: AppContainer) -> FastAPI:
         state_cookie = request.cookies.get(_SSO_STATE_COOKIE)
         pkce_verifier = request.cookies.get("openagent_audit_sso_pkce")
         if not state_cookie or not pkce_verifier:
-            return render(
-                request,
-                "login.html",
-                error="SSO 登录会话缺失，请重新点击「用企业账号登录」。",
-                test_username=settings.test_username,
-                show_test_login=True,
-                status_code=400,
+            return _render_sso_error(
+                request, "SSO 登录会话缺失，请重新点击「用企业账号登录」。", 400
             )
 
         query_state = request.query_params.get("state")
         code = request.query_params.get("code")
         if not query_state or not code:
             error = request.query_params.get("error_description") or request.query_params.get("error")
-            return render(
-                request,
-                "login.html",
-                error=f"SSO 登录被取消或失败：{error or '未知原因'}。",
-                test_username=settings.test_username,
-                show_test_login=True,
-                status_code=401,
+            return _render_sso_error(
+                request, f"SSO 登录被取消或失败：{error or '未知原因'}。", 401
             )
 
         try:
             expected_state = verify_state_cookie(state_cookie, _sso_state_secret())
         except SsoError as exc:
-            return render(
-                request,
-                "login.html",
-                error=str(exc),
-                test_username=settings.test_username,
-                show_test_login=True,
-                status_code=400,
-            )
+            return _render_sso_error(request, str(exc), 400)
 
         import hmac as _hmac
 
         if not _hmac.compare_digest(query_state, expected_state):
-            return render(
-                request,
-                "login.html",
-                error="SSO 回调校验失败（state 不匹配），请重新登录。",
-                test_username=settings.test_username,
-                show_test_login=True,
-                status_code=400,
+            return _render_sso_error(
+                request, "SSO 回调校验失败（state 不匹配），请重新登录。", 400
             )
 
         base_url = str(request.base_url).rstrip("/")
@@ -1093,14 +1075,7 @@ def create_audit_app(container: AppContainer) -> FastAPI:
             identity = await container.sso.exchange_and_identify(
                 base_url, code, pkce_verifier)
         except SsoError as exc:
-            return render(
-                request,
-                "login.html",
-                error=str(exc),
-                test_username=settings.test_username,
-                show_test_login=True,
-                status_code=502,
-            )
+            return _render_sso_error(request, str(exc), 502)
 
         principal = Principal(username=identity.username, role=ROLE_USER)
         session = container.sessions.create(principal)
