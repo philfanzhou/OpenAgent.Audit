@@ -93,20 +93,43 @@ class InProcessDecryptService:
         self._store = object_store
         self._audit = audit
 
+    def _record_decrypt(
+        self,
+        *,
+        actor: str,
+        session_user: str,
+        action: str,
+        object_type: str,
+        object_id: str,
+        detail: dict | None = None,
+    ) -> None:
+        """Append the service-side audit record when an audit log is wired."""
+        if self._audit is None:
+            return
+        payload = {"session_user": session_user or actor}
+        payload.update(detail or {})
+        self._audit.append(
+            actor=actor,
+            role="admin",
+            action=action,
+            object_type=object_type,
+            object_id=object_id,
+            detail=payload,
+        )
+
     def decrypt_entity(self, entity_id: str, *, actor: str, session_user: str) -> bytes:
         row = self._vault.get_entity(entity_id)
         if row is None:
             raise KeyError(entity_id)
         plaintext = self._cipher.open(row.ciphertext, aad=entity_id.encode("ascii"))
-        if self._audit is not None:
-            self._audit.append(
-                actor=actor,
-                role="admin",
-                action="DECRYPT_PERFORMED",
-                object_type="entity",
-                object_id=entity_id,
-                detail={"session_user": session_user or actor, "entity_type": row.entity_type},
-            )
+        self._record_decrypt(
+            actor=actor,
+            session_user=session_user,
+            action="DECRYPT_PERFORMED",
+            object_type="entity",
+            object_id=entity_id,
+            detail={"entity_type": row.entity_type},
+        )
         return plaintext
 
     def decrypt_media(self, object_key: str, *, actor: str, session_user: str) -> bytes:
@@ -118,13 +141,11 @@ class InProcessDecryptService:
             sealed.decode("ascii") if isinstance(sealed, bytes) else sealed,
             aad=object_key.encode("utf-8"),
         )
-        if self._audit is not None:
-            self._audit.append(
-                actor=actor,
-                role="admin",
-                action="MEDIA_DECRYPT_PERFORMED",
-                object_type="media",
-                object_id=object_key,
-                detail={"session_user": session_user or actor},
-            )
+        self._record_decrypt(
+            actor=actor,
+            session_user=session_user,
+            action="MEDIA_DECRYPT_PERFORMED",
+            object_type="media",
+            object_id=object_key,
+        )
         return plaintext
