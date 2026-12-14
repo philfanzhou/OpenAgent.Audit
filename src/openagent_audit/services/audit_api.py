@@ -409,6 +409,24 @@ def display_range_to_utc(
     return parse(from_ts), parse(to_ts)
 
 
+def _record_login(container: AppContainer, principal: Principal, detail: dict) -> None:
+    """Append the ``LOGIN`` audit entry for a newly created session.
+
+    Three sign-in paths open a session — a platform token, the local test
+    account and the SSO round trip. They differ only in the detail they
+    record, so the entry shape they share (actor, role, object and the
+    ``LOGIN`` action) is built here.
+    """
+    container.audit.append(
+        actor=principal.username,
+        role=principal.role,
+        action="LOGIN",
+        object_type="session",
+        object_id=principal.username,
+        detail=detail,
+    )
+
+
 def _record_admin_login(container: AppContainer, settings: Settings, session: Session) -> None:
     """Append the ``ADMIN_LOGIN`` audit entry for a successful admin unlock.
 
@@ -960,13 +978,9 @@ def create_audit_app(container: AppContainer) -> FastAPI:
             raise HTTPException(status_code=401, detail="测试账号或密码不正确。")
 
         session = container.sessions.create(principal)
-        container.audit.append(
-            actor=principal.username,
-            role=principal.role,
-            action="LOGIN",
-            object_type="session",
-            object_id=principal.username,
-            detail={"via": "test-account", "ephemeral": principal.ephemeral},
+        _record_login(
+            container, principal,
+            {"via": "test-account", "ephemeral": principal.ephemeral},
         )
         secure = _cookie_security(request)
         response = JSONResponse({"username": principal.username, "role": principal.role})
@@ -1082,13 +1096,10 @@ def create_audit_app(container: AppContainer) -> FastAPI:
         # The SSO's claims go into the login record: the audit console is where
         # "who signed in" is answered, and a bare username like a UUID is exactly
         # the kind of mystery these claims explain.
-        container.audit.append(
-            actor=principal.username,
-            role=principal.role,
-            action="LOGIN",
-            object_type="session",
-            object_id=principal.username,
-            detail={
+        _record_login(
+            container,
+            principal,
+            {
                 "via": "sso",
                 "ephemeral": False,
                 "sso_claims": {
@@ -1172,13 +1183,9 @@ def create_audit_app(container: AppContainer) -> FastAPI:
             )
 
         session = container.sessions.create(principal)
-        container.audit.append(
-            actor=principal.username,
-            role=principal.role,
-            action="LOGIN",
-            object_type="session",
-            object_id=principal.username,
-            detail={"via": via, "ephemeral": principal.ephemeral},
+        _record_login(
+            container, principal,
+            {"via": via, "ephemeral": principal.ephemeral},
         )
         secure = _cookie_security(request)
         response = RedirectResponse("/ui/sessions", status_code=302)
