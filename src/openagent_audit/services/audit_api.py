@@ -1028,6 +1028,18 @@ def create_audit_app(container: AppContainer) -> FastAPI:
             status_code=status_code,
         )
 
+    def _render_login_error(request: Request, message: str, status_code: int) -> Response:
+        """Re-render the manual login page with an error banner."""
+        return render(
+            request,
+            "login.html",
+            error=message,
+            test_username=settings.test_username,
+            show_test_login=True,
+            sso_enabled=bool(container.sso and container.sso.is_enabled()),
+            status_code=status_code,
+        )
+
     @app.get("/ui/login/sso/start")
     async def ui_sso_start(request: Request):
         """Begin the SSO round trip: state cookie + 302 to the authorize URL."""
@@ -1144,14 +1156,10 @@ def create_audit_app(container: AppContainer) -> FastAPI:
             tkey = f"test:{username.strip()}"
             waiting = container.login_throttle.retry_after(tkey)
             if waiting > 0:
-                return render(
+                return _render_login_error(
                     request,
-                    "login.html",
-                    error=f"尝试次数过多，请 {int(waiting) + 1} 秒后再试。",
-                    test_username=settings.test_username,
-                    show_test_login=True,
-                    sso_enabled=bool(container.sso and container.sso.is_enabled()),
-                    status_code=429,
+                    f"尝试次数过多，请 {int(waiting) + 1} 秒后再试。",
+                    429,
                 )
             principal = container.identities.resolve_test_account(username.strip(), password)
             if principal is not None:
@@ -1175,15 +1183,7 @@ def create_audit_app(container: AppContainer) -> FastAPI:
                 message = "OpenAgent 令牌无效，或平台暂时不可达。"
             else:
                 message = "请使用企业账号登录，或使用测试账号。"
-            return render(
-                request,
-                "login.html",
-                error=message,
-                test_username=settings.test_username,
-                show_test_login=True,
-                sso_enabled=bool(container.sso and container.sso.is_enabled()),
-                status_code=401,
-            )
+            return _render_login_error(request, message, 401)
 
         session = container.sessions.create(principal)
         _record_login(
