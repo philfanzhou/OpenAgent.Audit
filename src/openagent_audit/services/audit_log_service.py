@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 
 from openagent_audit.alerts.loki import NullLokiClient
+from openagent_audit.vault.hashchain import verify_chain
 from openagent_audit.vault.models import AuditEntry, _audit_entry_row
 
 
@@ -82,8 +83,6 @@ class AuditLogService:
         ``first_bad_seq`` (the sequence number of the first broken entry,
         or ``None``) and ``entries`` (the number of entries checked).
         """
-        from openagent_audit.vault.hashchain import verify_chain
-
         entries = self._db.iter_audit()
         ok, bad_seq = verify_chain([_audit_entry_row(e) for e in entries])
         return {"ok": ok, "first_bad_seq": bad_seq, "entries": len(entries)}

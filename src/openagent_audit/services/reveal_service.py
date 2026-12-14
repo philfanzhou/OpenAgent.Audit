@@ -22,6 +22,8 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass
 
+from openagent_audit.media.objectstore import validate_key
+
 
 class RevealError(Exception):
     """Raised when a reveal cannot proceed; carries an operator-safe message."""
@@ -148,8 +150,6 @@ class RevealService:
         the full reference URL the marker carries (``s3://agent-media/…``);
         the console sends the latter verbatim.
         """
-        from openagent_audit.media.objectstore import validate_key
-
         if not isinstance(object_key, str):
             raise _invalid_key_error()
         object_key = self._normalise_media_key(object_key)
