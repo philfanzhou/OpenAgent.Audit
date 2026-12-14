@@ -253,39 +253,44 @@ class SsoClient:
             if self._client is None and "oauth" in locals():
                 await oauth.aclose()
 
-        if response.status_code != 200:
-            raise SsoError("SSO 登录失败：无法获取用户身份。")
-        claims = response.json()
-        if not isinstance(claims, dict):
-            # userinfo answered with something that is not a claims object
-            # (an error page, an array...): fail the login, do not 500.
-            raise SsoError("SSO 用户信息格式异常，请联系管理员。")
+        return _identity_from_userinfo(response, token)
 
-        # Some SSO deployments keep human-readable identity in the id_token
-        # rather than userinfo. Merge both, userinfo winning: everything here
-        # arrived over the TLS-protected token exchange, so the claims are
-        # as trustworthy as the channel.
-        raw_id_token = token.get("id_token") if isinstance(token, dict) else None
-        if isinstance(raw_id_token, str) and raw_id_token.count(".") == 2:
-            try:
-                payload = raw_id_token.split(".")[1]
-                payload += "=" * (-len(payload) % 4)
-                id_claims = json.loads(base64.urlsafe_b64decode(payload))
-                if isinstance(id_claims, dict):
-                    claims = {**id_claims, **claims}
-            except (ValueError, TypeError):
-                pass
 
-        username = _first_claim(claims, ("preferred_username", "upn", "username", "name", "loginname", "login_name", "account", "employeeid", "employee_id", "sub"))
-        if not username:
-            raise SsoError("SSO 未返回可用的用户标识，请联系管理员。")
+def _identity_from_userinfo(response, token) -> SsoIdentity:
+    """Resolve the signed-in identity from the userinfo response and token."""
+    if response.status_code != 200:
+        raise SsoError("SSO 登录失败：无法获取用户身份。")
+    claims = response.json()
+    if not isinstance(claims, dict):
+        # userinfo answered with something that is not a claims object
+        # (an error page, an array...): fail the login, do not 500.
+        raise SsoError("SSO 用户信息格式异常，请联系管理员。")
 
-        return SsoIdentity(
-            username=username,
-            email=_first_claim(claims, ("email",)),
-            display_name=_first_claim(claims, ("name", "displayName", "nickname")),
-            raw_claims=dict(claims),
-        )
+    # Some SSO deployments keep human-readable identity in the id_token
+    # rather than userinfo. Merge both, userinfo winning: everything here
+    # arrived over the TLS-protected token exchange, so the claims are
+    # as trustworthy as the channel.
+    raw_id_token = token.get("id_token") if isinstance(token, dict) else None
+    if isinstance(raw_id_token, str) and raw_id_token.count(".") == 2:
+        try:
+            payload = raw_id_token.split(".")[1]
+            payload += "=" * (-len(payload) % 4)
+            id_claims = json.loads(base64.urlsafe_b64decode(payload))
+            if isinstance(id_claims, dict):
+                claims = {**id_claims, **claims}
+        except (ValueError, TypeError):
+            pass
+
+    username = _first_claim(claims, ("preferred_username", "upn", "username", "name", "loginname", "login_name", "account", "employeeid", "employee_id", "sub"))
+    if not username:
+        raise SsoError("SSO 未返回可用的用户标识，请联系管理员。")
+
+    return SsoIdentity(
+        username=username,
+        email=_first_claim(claims, ("email",)),
+        display_name=_first_claim(claims, ("name", "displayName", "nickname")),
+        raw_claims=dict(claims),
+    )
 
 
 def _first_claim(claims: dict, keys: tuple[str, ...]) -> str | None:
