@@ -510,19 +510,9 @@ class LangfuseTraceStore:
             # Trace timestamp = earliest observation startTime.
             raw_ts = obs.get("startTime")
             if raw_ts:
-                try:
-                    parsed = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
-                except ValueError:
-                    parsed = None
+                parsed = _parse_iso(raw_ts)
                 if parsed is not None:
-                    cur = entry["timestamp"]
-                    if cur:
-                        try:
-                            cur_parsed = datetime.fromisoformat(str(cur).replace("Z", "+00:00"))
-                        except ValueError:
-                            cur_parsed = None
-                    else:
-                        cur_parsed = None
+                    cur_parsed = _parse_iso(entry["timestamp"])
                     if cur_parsed is None or parsed < cur_parsed:
                         entry["timestamp"] = raw_ts
         return list(by_trace.values())
