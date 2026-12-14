@@ -35,6 +35,14 @@ _RESTORE_LIKE_CLAUSE = (
     " OR approver LIKE %s OR id LIKE %s)"
 )
 
+# The restore_request columns every read below selects, in the order the rows
+# are mapped back into RestoreRequest by _restore_entry().
+_RESTORE_SELECT = (
+    "SELECT id, object_type, object_id, reason, requested_by, trace_id, session_id, "
+    "status, approver, decision_comment, created_at, decided_at, reveal_expires_at "
+    "FROM restore_request"
+)
+
 
 def _restore_filter(
     query: str, status: RestoreStatus | None, q: str | None
@@ -69,6 +77,16 @@ def _audit_entries(rows) -> list[AuditEntry]:
         )
         for r in rows
     ]
+
+
+def _restore_entry(row) -> RestoreRequest:
+    """Map a restore_request row (see _RESTORE_SELECT) into a restore request."""
+    return RestoreRequest(
+        id=row[0], object_type=row[1], object_id=row[2], reason=row[3],
+        requested_by=row[4], trace_id=row[5], session_id=row[6],
+        status=RestoreStatus(row[7]), approver=row[8], decision_comment=row[9],
+        created_at=row[10], decided_at=row[11], reveal_expires_at=row[12],
+    )
 
 
 class PostgresAuditDatabase:
@@ -420,19 +438,12 @@ class PostgresAuditDatabase:
     def get_restore_request(self, request_id: str) -> RestoreRequest | None:
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT id, object_type, object_id, reason, requested_by, trace_id, session_id, "
-                "status, approver, decision_comment, created_at, decided_at, reveal_expires_at "
-                "FROM restore_request WHERE id = %s",
+                _RESTORE_SELECT + " WHERE id = %s",
                 (request_id,),
             ).fetchone()
         if row is None:
             return None
-        return RestoreRequest(
-            id=row[0], object_type=row[1], object_id=row[2], reason=row[3],
-            requested_by=row[4], trace_id=row[5], session_id=row[6],
-            status=RestoreStatus(row[7]), approver=row[8], decision_comment=row[9],
-            created_at=row[10], decided_at=row[11], reveal_expires_at=row[12],
-        )
+        return _restore_entry(row)
 
     def list_restore_requests(
         self,
@@ -441,11 +452,7 @@ class PostgresAuditDatabase:
         limit: int | None = None,
         offset: int = 0,
     ) -> list[RestoreRequest]:
-        query = (
-            "SELECT id, object_type, object_id, reason, requested_by, trace_id, session_id, "
-            "status, approver, decision_comment, created_at, decided_at, reveal_expires_at "
-            "FROM restore_request"
-        )
+        query = _RESTORE_SELECT
         query, params = _restore_filter(query, status, q)
         query += " ORDER BY created_at DESC"
         if limit is not None:
@@ -453,15 +460,7 @@ class PostgresAuditDatabase:
             params += [limit, offset]
         with self._connect() as conn:
             rows = conn.execute(query, params).fetchall()
-        return [
-            RestoreRequest(
-                id=r[0], object_type=r[1], object_id=r[2], reason=r[3],
-                requested_by=r[4], trace_id=r[5], session_id=r[6],
-                status=RestoreStatus(r[7]), approver=r[8], decision_comment=r[9],
-                created_at=r[10], decided_at=r[11], reveal_expires_at=r[12],
-            )
-            for r in rows
-        ]
+        return [_restore_entry(r) for r in rows]
 
     def count_restore_requests(
         self, status: RestoreStatus | None = None, q: str | None = None
