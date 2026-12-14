@@ -24,6 +24,10 @@ from openagent_audit.media.objectstore import ObjectStore
 # ``data:...;...;...`` strings without a comma. Only ``mime`` is consumed.
 _DATA_URI_RE = re.compile(r"^data:(?P<mime>[^;,]+)[^,]*,", re.IGNORECASE)
 
+# Default object-store location of media ciphertext: bucket and key prefix.
+_DEFAULT_MEDIA_BUCKET = "agent-media"
+_DEFAULT_MEDIA_KEY_PREFIX = "agent-media"
+
 
 @dataclass(frozen=True)
 class MediaReference:
@@ -48,8 +52,8 @@ class MediaService:
         self,
         cipher: EnvelopeCipher,
         object_store: ObjectStore,
-        bucket: str = "agent-media",
-        key_prefix: str = "agent-media",
+        bucket: str = _DEFAULT_MEDIA_BUCKET,
+        key_prefix: str = _DEFAULT_MEDIA_KEY_PREFIX,
     ) -> None:
         self._cipher = cipher
         self._store = object_store
