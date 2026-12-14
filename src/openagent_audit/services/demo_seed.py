@@ -19,7 +19,7 @@ DEMO_SESSION_PREFIX = "sess-demo-"
 def is_demo_session(session_id: str) -> bool:
     return str(session_id).startswith(DEMO_SESSION_PREFIX)
 
-from datetime import UTC
+from datetime import UTC, datetime, timedelta
 
 from openagent_audit.bootstrap import build_cipher
 from openagent_audit.config import Settings
@@ -129,8 +129,6 @@ def purge_demo_data(store: LocalTraceStore) -> int:
 def seed_demo_data(settings: Settings, store: LocalTraceStore, db) -> int:
     """Seed sample conversations through the real masking pipeline. Returns
     the number of traces written."""
-    from datetime import datetime, timedelta
-
     pipeline = MaskingPipeline(
         cipher=build_cipher(settings),
         vault_writer=VaultWriter(db),
