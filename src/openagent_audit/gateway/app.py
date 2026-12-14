@@ -24,11 +24,13 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 import anyio
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
@@ -189,10 +191,6 @@ def _build_detection_engine(settings: Settings) -> DetectionEngine:
 
 
 def _forward_via_httpx(settings: Settings, payload: bytes) -> None:
-    import time
-
-    import httpx
-
     url = settings.langfuse_host.rstrip("/") + "/api/public/otel/v1/traces"
     tls = httpx_tls_kwargs(settings)
     last_error: Exception | None = None
