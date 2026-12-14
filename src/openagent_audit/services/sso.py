@@ -93,6 +93,11 @@ def sign_state_cookie(state: str, secret: str) -> str:
     return URLSafeTimedSerializer(secret).dumps(state)
 
 
+def _invalid_state_error() -> SsoError:
+    """Build the error raised when the signed state cookie is unusable."""
+    return SsoError("登录会话已过期或无效，请重新发起登录。")
+
+
 def verify_state_cookie(cookie_value: str, secret: str, max_age_seconds: int = 600) -> str:
     """Recover the state from the cookie, or raise if tampered/expired."""
     try:
@@ -100,9 +105,9 @@ def verify_state_cookie(cookie_value: str, secret: str, max_age_seconds: int = 6
             cookie_value, max_age=max_age_seconds
         )
     except (BadSignature, SignatureExpired) as exc:
-        raise SsoError("登录会话已过期或无效，请重新发起登录。") from exc
+        raise _invalid_state_error() from exc
     if not isinstance(state, str) or not state:
-        raise SsoError("登录会话已过期或无效，请重新发起登录。")
+        raise _invalid_state_error()
     return state
 
 
