@@ -4,6 +4,12 @@ import { useRouter } from 'vue-router'
 import { ElMessageBox, ElMessage } from 'element-plus'
 import { api } from './api'
 import { auth, armAdminExpiry, clearPrincipal } from './store'
+import {
+  LOGIN_PATH,
+  SESSIONS_PATH,
+  AUDIT_LOG_PATH,
+  METRICS_PATH
+} from './routePaths'
 
 const router = useRouter()
 
@@ -31,7 +37,7 @@ async function logout() {
     /* 会话已失效：本地照样退出 */
   } finally {
     clearPrincipal()
-    router.push('/login')
+    router.push(LOGIN_PATH)
   }
 }
 
@@ -73,9 +79,9 @@ function adminStepUp() {
   <header class="app-header">
     <span class="brand">OpenAgent 审计台</span>
     <nav class="main-nav">
-      <router-link class="nav-link" to="/sessions">会话</router-link>
-      <router-link v-if="auth.isAdmin" class="nav-link" to="/audit-log">审计日志</router-link>
-      <router-link v-if="auth.isAdmin" class="nav-link" to="/metrics">运行指标</router-link>
+      <router-link class="nav-link" :to="SESSIONS_PATH">会话</router-link>
+      <router-link v-if="auth.isAdmin" class="nav-link" :to="AUDIT_LOG_PATH">审计日志</router-link>
+      <router-link v-if="auth.isAdmin" class="nav-link" :to="METRICS_PATH">运行指标</router-link>
     </nav>
     <div v-if="auth.username" class="user-area">
       <span class="text-secondary small">{{ auth.username }}</span>

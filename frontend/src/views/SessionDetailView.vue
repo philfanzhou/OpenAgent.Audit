@@ -5,6 +5,7 @@ import { ElMessage } from 'element-plus'
 import { api } from '../api'
 import { auth } from '../store'
 import { parseEntSegments } from '../entmark'
+import { SESSIONS_PATH } from '../routePaths'
 
 const route = useRoute()
 // 会话 id 取响应式的路由参数：同一组件在不同会话间切换时也会重新加载。
@@ -178,7 +179,7 @@ watch(sessionId, () => {
       </template>
     </p>
 
-    <router-link class="back-link" to="/sessions">← 返回会话列表</router-link>
+    <router-link class="back-link" :to="SESSIONS_PATH">← 返回会话列表</router-link>
 
     <el-alert v-if="error" type="error" :title="error" class="mt-3" :closable="false" />
 

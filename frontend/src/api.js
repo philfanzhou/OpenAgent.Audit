@@ -1,4 +1,6 @@
 // audit-api JSON 封装：同源 Cookie 会话，401 时跳转登录页。
+import { LOGIN_PATH } from './routePaths'
+
 export class ApiError extends Error {
   constructor(status, detail) {
     super(detail || `请求失败（${status}）`)
@@ -19,7 +21,7 @@ async function request(url, options = {}) {
   // 界面上也就不会闪出一条错误提示。
   if (resp.status === 401 && !LOGIN_URL.test(url)) {
     const target = window.location.pathname + window.location.search
-    window.location.assign('/login?redirect=' + encodeURIComponent(target))
+    window.location.assign(LOGIN_PATH + '?redirect=' + encodeURIComponent(target))
     return new Promise(() => {})
   }
   let body = null
