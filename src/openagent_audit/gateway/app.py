@@ -22,6 +22,7 @@ and the ciphertext vault are shared with the Python agent path.
 
 from __future__ import annotations
 
+import hmac
 import logging
 import threading
 import time
@@ -230,8 +231,6 @@ def _authorize(settings: Settings, request: Request) -> bool:
         if settings.gateway_require_auth:
             return False
         return True
-
-    import hmac
 
     candidates: list[str] = []
     header = request.headers.get("Authorization", "")

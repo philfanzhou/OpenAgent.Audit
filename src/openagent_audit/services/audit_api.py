@@ -18,6 +18,7 @@ decrypt service's response, and every access is logged.
 
 from __future__ import annotations
 
+import hmac
 import logging
 import os
 import re
@@ -363,8 +364,6 @@ def _admin_credentials_match(settings: Settings, username: str, password: str) -
     compared in constant time, and an unknown account is still compared so the
     response time does not disclose whether the account exists.
     """
-    import hmac
-
     # ``compare_digest`` only accepts ASCII str: compare bytes so a non-ASCII
     # username cannot raise (it is simply a wrong login).
     username_ok = hmac.compare_digest((username or "").encode(), settings.admin_username.encode())
@@ -1083,9 +1082,7 @@ def create_audit_app(container: AppContainer) -> FastAPI:
         except SsoError as exc:
             return _render_sso_error(request, str(exc), 400)
 
-        import hmac as _hmac
-
-        if not _hmac.compare_digest(query_state, expected_state):
+        if not hmac.compare_digest(query_state, expected_state):
             return _render_sso_error(
                 request, "SSO 回调校验失败（state 不匹配），请重新登录。", 400
             )
