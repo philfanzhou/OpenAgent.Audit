@@ -38,6 +38,11 @@ DEFAULT_AGENT_ATTRS = (
 # environment variable is not set.
 _DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024
 
+# Defaults shared by the Settings dataclass fields and their from_env fallbacks.
+_DEFAULT_AUDIT_DB_URL = "sqlite:///./data/audit.db"
+_DEFAULT_SERVICE_TOKEN = "dev-service-token"
+_DEFAULT_DISPLAY_TIMEZONE = "Asia/Shanghai"
+
 
 def _csv_or_default(raw: str | None, default: tuple[str, ...]) -> tuple[str, ...]:
     if not raw:
@@ -79,10 +84,10 @@ class Settings:
 
     # Audit domain storage. sqlite for dev/tests, postgres for deployment
     # (see deploy/audit_db_init.sql for the production schema and grants).
-    audit_db_url: str = "sqlite:///./data/audit.db"
+    audit_db_url: str = _DEFAULT_AUDIT_DB_URL
 
     # Shared secret between audit-api and decrypt-svc (bearer token).
-    service_token: str = "dev-service-token"
+    service_token: str = _DEFAULT_SERVICE_TOKEN
 
     # Audit-plane users: AUDIT_USERS="token:alice:auditor,token2:bob:compliance_lead"
     users: tuple[UserEntry, ...] = ()
@@ -111,7 +116,7 @@ class Settings:
     # (that is the only unambiguous record), but rendering raw UTC makes a
     # 13:37 Beijing event look like 05:37. This shifts for display and is
     # recorded in each page's footer so a reviewer knows what they are reading.
-    display_timezone: str = "Asia/Shanghai"
+    display_timezone: str = _DEFAULT_DISPLAY_TIMEZONE
 
     # Local test account. Deliberately a fallback for when the platform is not
     # forwarding an identity: it proves the console renders, and it can never
@@ -244,13 +249,13 @@ class Settings:
     def from_env(env: Mapping[str, str] | None = None) -> Settings:
         e = os.environ if env is None else env
         _env = e.get("AUDIT_ENV", "dev")
-        _service_token = e.get("AUDIT_SERVICE_TOKEN", "dev-service-token")
+        _service_token = e.get("AUDIT_SERVICE_TOKEN", _DEFAULT_SERVICE_TOKEN)
         # decrypt-svc accepts this bearer token for every plaintext release.
         # Outside dev/local an unset or well-known default token must not
         # silently deploy: the whole masking model collapses if anyone can
         # forge the service call.
         if _env not in ("dev", "local") and (
-            not _service_token or _service_token == "dev-service-token"
+            not _service_token or _service_token == _DEFAULT_SERVICE_TOKEN
         ):
             raise ValueError(
                 "AUDIT_ENV 不是 dev/local 时必须显式设置 AUDIT_SERVICE_TOKEN"
@@ -258,7 +263,7 @@ class Settings:
             )
         return Settings(
             env=_env,
-            audit_db_url=e.get("AUDIT_DB_URL", "sqlite:///./data/audit.db"),
+            audit_db_url=e.get("AUDIT_DB_URL", _DEFAULT_AUDIT_DB_URL),
             service_token=_service_token,
             users=_parse_users(e.get("AUDIT_USERS", "")),
             auth_provider=e.get("AUDIT_AUTH_PROVIDER", "static"),
@@ -277,7 +282,7 @@ class Settings:
             test_username=e.get("AUDIT_TEST_USERNAME", ""),
             test_password=e.get("AUDIT_TEST_PASSWORD", ""),
             test_session_minutes=int(e.get("AUDIT_TEST_SESSION_MINUTES", "60")),
-            display_timezone=e.get("AUDIT_DISPLAY_TIMEZONE", "Asia/Shanghai"),
+            display_timezone=e.get("AUDIT_DISPLAY_TIMEZONE", _DEFAULT_DISPLAY_TIMEZONE),
             key_provider=e.get("AUDIT_KEY_PROVIDER", "local"),
             retired_private_key_paths=_csv_or_default(e.get("AUDIT_RETIRED_PRIVATE_KEY_PATHS"), ()),
             local_private_key_path=e.get("AUDIT_PRIVATE_KEY_PATH", ""),
