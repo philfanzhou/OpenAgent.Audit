@@ -93,6 +93,10 @@ def _decrypt_failed() -> HTTPException:
 def create_decrypt_app(deps: DecryptServiceDeps) -> FastAPI:
     app = FastAPI(title="openagent-audit decrypt-svc", docs_url=None, redoc_url=None)
 
+    def _record_event(body, action: str, object_id: str, detail: dict | None = None) -> None:
+        """Append the service-side audit record for the request body's actor."""
+        _record(deps, body.actor, body.session_user, action, object_id, detail)
+
     @app.get("/healthz")
     def healthz() -> dict:
         return {"ok": True, "service": "decrypt-svc"}
@@ -103,19 +107,18 @@ def create_decrypt_app(deps: DecryptServiceDeps) -> FastAPI:
 
         row = deps.db.get_entity(body.entity_id)
         if row is None:
-            _record(deps, body.actor, body.session_user, "DECRYPT_FAILED",
-                    body.entity_id, {"reason": "not_found"})
+            _record_event(body, "DECRYPT_FAILED", body.entity_id, {"reason": "not_found"})
             raise HTTPException(status_code=404, detail="实体不存在")
 
         try:
             plaintext = deps.cipher.open(row.ciphertext, aad=body.entity_id.encode("ascii"))
         except Exception:
-            _record(deps, body.actor, body.session_user, "DECRYPT_FAILED",
-                    body.entity_id, {"reason": "tampered_or_wrong_key"})
+            _record_event(body, "DECRYPT_FAILED", body.entity_id,
+                          {"reason": "tampered_or_wrong_key"})
             raise _decrypt_failed() from None
 
-        _record(deps, body.actor, body.session_user, "DECRYPT_PERFORMED",
-                body.entity_id, {"entity_type": row.entity_type})
+        _record_event(body, "DECRYPT_PERFORMED", body.entity_id,
+                      {"entity_type": row.entity_type})
         return {"plaintext_b64": base64.b64encode(plaintext).decode("ascii")}
 
     @app.post("/v1/decrypt-media")
@@ -127,8 +130,8 @@ def create_decrypt_app(deps: DecryptServiceDeps) -> FastAPI:
         try:
             payload = deps.object_store.get(body.object_key)
         except Exception:
-            _record(deps, body.actor, body.session_user, "DECRYPT_FAILED",
-                    body.object_key, {"reason": "object_not_found"})
+            _record_event(body, "DECRYPT_FAILED", body.object_key,
+                          {"reason": "object_not_found"})
             raise HTTPException(status_code=404, detail="对象不存在") from None
 
         # Media is stored encrypted with the entity AAD = object key, so the
@@ -140,12 +143,11 @@ def create_decrypt_app(deps: DecryptServiceDeps) -> FastAPI:
                 aad=body.object_key.encode("utf-8"),
             )
         except Exception:
-            _record(deps, body.actor, body.session_user, "DECRYPT_FAILED",
-                    body.object_key, {"reason": "tampered_or_wrong_key"})
+            _record_event(body, "DECRYPT_FAILED", body.object_key,
+                          {"reason": "tampered_or_wrong_key"})
             raise _decrypt_failed() from None
 
-        _record(deps, body.actor, body.session_user, "MEDIA_DECRYPT_PERFORMED",
-                body.object_key, {})
+        _record_event(body, "MEDIA_DECRYPT_PERFORMED", body.object_key, {})
         return Response(content=plaintext, media_type="application/octet-stream")
 
     return app
