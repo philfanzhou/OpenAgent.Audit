@@ -600,29 +600,29 @@ class IdentityResolver:
         try:
             response = self._http_get(token)
         except Exception:
-            self._remember(token, None, _NEGATIVE_CACHE_SECONDS)
-            return None
+            return self._reject_platform_token(token)
 
         if getattr(response, "status_code", 0) != 200:
             # Negative caching: otherwise every unauthenticated request with
             # a bogus bearer token triggers a fresh upstream call (a cheap
             # DoS amplifier on the login endpoints).
-            self._remember(token, None, _NEGATIVE_CACHE_SECONDS)
-            return None
+            return self._reject_platform_token(token)
         try:
             body = response.json()
         except Exception:
-            self._remember(token, None, _NEGATIVE_CACHE_SECONDS)
-            return None
+            return self._reject_platform_token(token)
 
         username = _platform_username(body)
         if not username:
-            self._remember(token, None, _NEGATIVE_CACHE_SECONDS)
-            return None
+            return self._reject_platform_token(token)
 
         ttl = float(self._settings.auth_cache_seconds)
         self._remember(token, username, ttl)
         return Principal(username=username, role=ROLE_USER)
+
+    def _reject_platform_token(self, token: str) -> None:
+        """Remember a failed platform lookup so bogus tokens hit the cache."""
+        self._remember(token, None, _NEGATIVE_CACHE_SECONDS)
 
     def _remember(self, token: str, username: str | None, ttl: float) -> None:
         with self._lock:
