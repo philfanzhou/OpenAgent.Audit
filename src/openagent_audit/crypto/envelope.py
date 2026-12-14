@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import os
 import struct
+from collections.abc import Callable
 from typing import Protocol
 
 from cryptography.hazmat.primitives import hashes, serialization
@@ -66,6 +67,28 @@ def _parse_envelope(payload: str) -> tuple[bytes, bytes, bytes]:
     return wrapped, nonce, ciphertext
 
 
+def _seal_payload(raw: bytes | str, *, aad: bytes, wrap_dek: Callable[[bytes], bytes]) -> str:
+    """Seal *raw* under a fresh DEK, wrapping it with *wrap_dek*."""
+    if isinstance(raw, str):
+        raw = raw.encode("utf-8")
+    dek = os.urandom(_DEK_BYTES)
+    nonce = os.urandom(_NONCE_BYTES)
+    wrapped = wrap_dek(dek)
+    if len(wrapped) > _MAX_WRAPPED_LEN:
+        raise EncryptionError("wrapped DEK too large")
+    ciphertext = AESGCM(dek).encrypt(nonce, raw, aad or None)
+    payload = _build_envelope(wrapped, nonce, ciphertext)
+    return base64.b64encode(payload).decode("ascii")
+
+
+def _decrypt_payload(dek: bytes, nonce: bytes, ciphertext: bytes, aad: bytes) -> bytes:
+    """Open one AES-256-GCM payload, mapping auth failures to DecryptionError."""
+    try:
+        return AESGCM(dek).decrypt(nonce, ciphertext, aad or None)
+    except Exception as exc:
+        raise DecryptionError("authentication failed") from exc
+
+
 class EnvelopeCipher(Protocol):
     """Write side only needs ``seal``; only decrypt-svc ever calls ``open``."""
 
@@ -104,16 +127,7 @@ class RsaEnvelopeCipher:
         return key_provider.unwrap(wrapped)
 
     def seal(self, raw: bytes | str, *, aad: bytes = b"") -> str:
-        if isinstance(raw, str):
-            raw = raw.encode("utf-8")
-        dek = os.urandom(_DEK_BYTES)
-        nonce = os.urandom(_NONCE_BYTES)
-        wrapped = self._wrap_dek(dek)
-        if len(wrapped) > _MAX_WRAPPED_LEN:
-            raise EncryptionError("wrapped DEK too large")
-        ciphertext = AESGCM(dek).encrypt(nonce, raw, aad or None)
-        payload = _build_envelope(wrapped, nonce, ciphertext)
-        return base64.b64encode(payload).decode("ascii")
+        return _seal_payload(raw, aad=aad, wrap_dek=self._wrap_dek)
 
     def open(self, payload: str, *, aad: bytes = b"") -> bytes:
         if getattr(self, "_key_provider", None) is None:
@@ -128,10 +142,7 @@ class RsaEnvelopeCipher:
             raise
         except Exception as exc:
             raise DecryptionError("DEK unwrap failed (wrong key)") from exc
-        try:
-            return AESGCM(dek).decrypt(nonce, ciphertext, aad or None)
-        except Exception as exc:
-            raise DecryptionError("authentication failed") from exc
+        return _decrypt_payload(dek, nonce, ciphertext, aad)
 
     # decrypt-svc wires the private key in after construction; the write side
     # (Agents) never configures one.
@@ -153,25 +164,16 @@ class KmsEnvelopeCipher:
         self._kms = kms_client
         self._key_id = key_id
 
+    def _wrap_dek(self, dek: bytes) -> bytes:
+        return self._kms.encrypt(KeyId=self._key_id, Plaintext=dek)["CiphertextBlob"]
+
     def seal(self, raw: bytes | str, *, aad: bytes = b"") -> str:
-        if isinstance(raw, str):
-            raw = raw.encode("utf-8")
-        dek = os.urandom(_DEK_BYTES)
-        nonce = os.urandom(_NONCE_BYTES)
-        wrapped = self._kms.encrypt(KeyId=self._key_id, Plaintext=dek)["CiphertextBlob"]
-        if len(wrapped) > _MAX_WRAPPED_LEN:
-            raise EncryptionError("wrapped DEK too large")
-        ciphertext = AESGCM(dek).encrypt(nonce, raw, aad or None)
-        payload = _build_envelope(wrapped, nonce, ciphertext)
-        return base64.b64encode(payload).decode("ascii")
+        return _seal_payload(raw, aad=aad, wrap_dek=self._wrap_dek)
 
     def open(self, payload: str, *, aad: bytes = b"") -> bytes:
         wrapped, nonce, ciphertext = _parse_envelope(payload)
         dek = self._kms.decrypt(CiphertextBlob=wrapped, KeyId=self._key_id)["Plaintext"]
-        try:
-            return AESGCM(dek).decrypt(nonce, ciphertext, aad or None)
-        except Exception as exc:
-            raise DecryptionError("authentication failed") from exc
+        return _decrypt_payload(dek, nonce, ciphertext, aad)
 
 
 KeyProviderLike = object  # structural: something with unwrap(bytes) -> bytes
