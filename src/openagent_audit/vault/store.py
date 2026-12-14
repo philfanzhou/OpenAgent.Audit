@@ -41,6 +41,28 @@ _RESTORE_LIKE_CLAUSE = (
 )
 
 
+def _restore_filter(
+    query: str, status: RestoreStatus | None, q: str | None
+) -> tuple[str, list[object]]:
+    """Append the restore-request filters shared by listing and counting.
+
+    Both queries filter on the same columns in the same order, so they bind
+    their parameters identically.
+    """
+    params: list[object] = []
+    clauses: list[str] = []
+    if status is not None:
+        clauses.append("status = ?")
+        params.append(status.value)
+    if q:
+        clauses.append(_RESTORE_LIKE_CLAUSE)
+        like = f"%{q}%"
+        params += [like, like, like, like, like]
+    if clauses:
+        query += " WHERE " + " AND ".join(clauses)
+    return query, params
+
+
 class SQLiteAuditDatabase:
     """Single-file implementation of the three audit-domain tables."""
 
@@ -482,18 +504,7 @@ class SQLiteAuditDatabase:
         limit: int | None = None,
         offset: int = 0,
     ) -> list[RestoreRequest]:
-        query = "SELECT * FROM restore_request"
-        params: list[object] = []
-        clauses: list[str] = []
-        if status is not None:
-            clauses.append("status = ?")
-            params.append(status.value)
-        if q:
-            clauses.append(_RESTORE_LIKE_CLAUSE)
-            like = f"%{q}%"
-            params += [like, like, like, like, like]
-        if clauses:
-            query += " WHERE " + " AND ".join(clauses)
+        query, params = _restore_filter("SELECT * FROM restore_request", status, q)
         query += " ORDER BY created_at DESC"
         if limit is not None:
             query += " LIMIT ? OFFSET ?"
@@ -505,18 +516,7 @@ class SQLiteAuditDatabase:
     def count_restore_requests(
         self, status: RestoreStatus | None = None, q: str | None = None
     ) -> int:
-        query = "SELECT COUNT(*) FROM restore_request"
-        params: list[object] = []
-        clauses: list[str] = []
-        if status is not None:
-            clauses.append("status = ?")
-            params.append(status.value)
-        if q:
-            clauses.append(_RESTORE_LIKE_CLAUSE)
-            like = f"%{q}%"
-            params += [like, like, like, like, like]
-        if clauses:
-            query += " WHERE " + " AND ".join(clauses)
+        query, params = _restore_filter("SELECT COUNT(*) FROM restore_request", status, q)
         with self._connect() as conn:
             (n,) = conn.execute(query, params).fetchone()
         return int(n)
