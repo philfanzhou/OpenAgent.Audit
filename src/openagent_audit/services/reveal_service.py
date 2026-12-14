@@ -37,6 +37,11 @@ def _invalid_key_error() -> RevealError:
     return RevealError("invalid_key", "附件对象键无效。", 400)
 
 
+def _media_not_found_error() -> RevealError:
+    """Build the one error raised when an attachment cannot be found."""
+    return RevealError("not_found", "附件不存在或已被清理。", 404)
+
+
 @dataclass(frozen=True)
 class RevealResult:
     object_id: str
@@ -162,9 +167,9 @@ class RevealService:
                 object_key, actor=actor, session_user=session_user
             )
         except KeyError:
-            raise RevealError("not_found", "附件不存在或已被清理。", 404) from None
+            raise _media_not_found_error() from None
         except FileNotFoundError:
-            raise RevealError("not_found", "附件不存在或已被清理。", 404) from None
+            raise _media_not_found_error() from None
         except RevealError:
             raise
         except Exception as exc:
