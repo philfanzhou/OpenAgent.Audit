@@ -34,6 +34,7 @@ record cannot be silently altered or removed afterwards.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import secrets
@@ -42,7 +43,10 @@ import time
 from dataclasses import dataclass, replace
 from typing import Protocol
 
+import httpx
+
 from openagent_audit.config import Settings, UserEntry
+from openagent_audit.tls import httpx_tls_kwargs
 
 ROLE_USER = "user"
 ROLE_ADMIN = "admin"
@@ -225,7 +229,6 @@ def hash_admin_password(password: str, *, iterations: int = _PBKDF2_ITERATIONS) 
     """
     salt = secrets.token_bytes(_SALT_BYTES)
     digest = _hash_password(password, salt=salt, iterations=iterations)
-    import base64
 
     return "$".join(
         (
@@ -245,8 +248,6 @@ def verify_password_hash(stored: str, password: str) -> bool:
     rejects zero/negative and absurdly large iteration counts) sits inside
     the ``try``.
     """
-    import base64
-
     try:
         scheme, iterations_text, salt_b64, digest_b64 = stored.split("$")
         if scheme != _SCHEME:
@@ -637,10 +638,6 @@ class IdentityResolver:
         # One pooled client per resolver instead of a fresh connection per
         # token; created lazily so the static provider never opens one.
         if self._own_client is None:
-            import httpx
-
-            from openagent_audit.tls import httpx_tls_kwargs
-
             self._own_client = httpx.Client(
                 timeout=5.0, **httpx_tls_kwargs(self._settings)
             )

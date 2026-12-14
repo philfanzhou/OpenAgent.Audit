@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
+import httpx
+
 logger = logging.getLogger(__name__)
 
 
@@ -373,8 +375,6 @@ class LangfuseTraceStore:
         if client is not None:
             self._client = client
         else:
-            import httpx
-
             self._client = httpx.Client(
                 base_url=base_url.rstrip("/"),
                 auth=(public_key, secret_key),
