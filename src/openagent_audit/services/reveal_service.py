@@ -76,18 +76,23 @@ class RevealService:
         row = self._lookup(entity_id)
         entity_type = getattr(row, "entity_type", "UNKNOWN")
 
+        def _record_event(action: str, extra: dict | None = None) -> None:
+            """Append one reveal event stamped with this request's identity."""
+            self._record(
+                action=action,
+                actor=actor,
+                role=role,
+                session_user=session_user,
+                entity_id=entity_id,
+                entity_type=entity_type,
+                trace_id=trace_id,
+                session_id=session_id,
+                extra=extra,
+            )
+
         # Record first, decrypt second. A failed append must not hand out
         # plaintext, otherwise the guarantee above is only nominal.
-        self._record(
-            action="ENTITY_REVEAL_REQUESTED",
-            actor=actor,
-            role=role,
-            session_user=session_user,
-            entity_id=entity_id,
-            entity_type=entity_type,
-            trace_id=trace_id,
-            session_id=session_id,
-        )
+        _record_event("ENTITY_REVEAL_REQUESTED")
 
         try:
             plaintext = self._decrypt.decrypt_entity(
@@ -96,30 +101,10 @@ class RevealService:
                 session_user=session_user,
             )
         except KeyError:
-            self._record(
-                action="ENTITY_REVEAL_FAILED",
-                actor=actor,
-                role=role,
-                session_user=session_user,
-                entity_id=entity_id,
-                entity_type=entity_type,
-                trace_id=trace_id,
-                session_id=session_id,
-                extra={"reason": "not_found"},
-            )
+            _record_event("ENTITY_REVEAL_FAILED", {"reason": "not_found"})
             raise RevealError("not_found", "密文中不存在该实体编号。", 404) from None
         except Exception as exc:
-            self._record(
-                action="ENTITY_REVEAL_FAILED",
-                actor=actor,
-                role=role,
-                session_user=session_user,
-                entity_id=entity_id,
-                entity_type=entity_type,
-                trace_id=trace_id,
-                session_id=session_id,
-                extra={"reason": type(exc).__name__},
-            )
+            _record_event("ENTITY_REVEAL_FAILED", {"reason": type(exc).__name__})
             raise RevealError(
                 "decrypt_failed", "解密失败（密文损坏或密钥不匹配）。", 422
             ) from exc
@@ -129,16 +114,7 @@ class RevealService:
         except UnicodeDecodeError:
             text = base64.b64encode(plaintext).decode("ascii")
 
-        self._record(
-            action="ENTITY_REVEALED",
-            actor=actor,
-            role=role,
-            session_user=session_user,
-            entity_id=entity_id,
-            entity_type=entity_type,
-            trace_id=trace_id,
-            session_id=session_id,
-        )
+        _record_event("ENTITY_REVEALED")
         return RevealResult(object_id=entity_id, entity_type=entity_type, plaintext=text)
 
     # -- media (conversation attachments) ----------------------------------
