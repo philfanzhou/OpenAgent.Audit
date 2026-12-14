@@ -469,6 +469,24 @@ def _record_admin_login_blocked(
     )
 
 
+def _record_admin_event(
+    container: AppContainer, session: Session, action: str, object_id: str,
+    *, reason: str | None = None,
+) -> None:
+    """Append an admin step-up event (failure, refusal, logout) for *session*."""
+    detail = {"session_user": session.principal.username}
+    if reason is not None:
+        detail["reason"] = reason
+    container.audit.append(
+        actor=session.principal.username,
+        role=session.principal.role,
+        action=action,
+        object_type="admin",
+        object_id=object_id,
+        detail=detail,
+    )
+
+
 # ---------------------------------------------------------------------------
 # App
 # ---------------------------------------------------------------------------
@@ -650,30 +668,16 @@ def create_audit_app(container: AppContainer) -> FastAPI:
         # actually checked rather than a misleading "attempted" name.
         if not _admin_credentials_match(settings, settings.admin_username, body.password):
             container.login_throttle.record_failure(akey)
-            container.audit.append(
-                actor=session.principal.username,
-                role=session.principal.role,
-                action="ADMIN_LOGIN_FAILED",
-                object_type="admin",
-                object_id=settings.admin_username,
-                detail={"session_user": session.principal.username},
-            )
+            _record_admin_event(container, session, "ADMIN_LOGIN_FAILED", settings.admin_username)
             raise AuthenticationError("管理员账号或密码错误。")
 
         container.login_throttle.record_success(akey)
         upgraded = container.sessions.grant_admin(session_token)  # type: ignore[arg-type]
         if upgraded is None:
             if session.principal.ephemeral:
-                container.audit.append(
-                    actor=session.principal.username,
-                    role=session.principal.role,
-                    action="ADMIN_LOGIN_REFUSED",
-                    object_type="admin",
-                    object_id=body.username[:200],
-                    detail={
-                        "session_user": session.principal.username,
-                        "reason": "test_account",
-                    },
+                _record_admin_event(
+                    container, session, "ADMIN_LOGIN_REFUSED", body.username[:200],
+                    reason="test_account",
                 )
                 raise HTTPException(
                     status_code=403,
@@ -701,14 +705,7 @@ def create_audit_app(container: AppContainer) -> FastAPI:
         if was_admin:
             # Only a real administrator logout is an auditable privileged
             # event; for an ordinary session this endpoint is a no-op.
-            container.audit.append(
-                actor=session.principal.username,
-                role=session.principal.role,
-                action="ADMIN_LOGOUT",
-                object_type="admin",
-                object_id=settings.admin_username,
-                detail={"session_user": session.principal.username},
-            )
+            _record_admin_event(container, session, "ADMIN_LOGOUT", settings.admin_username)
         return {"role": ROLE_USER}
 
     # -- reading -----------------------------------------------------------
@@ -1262,27 +1259,16 @@ def create_audit_app(container: AppContainer) -> FastAPI:
 
         if not _admin_credentials_match(settings, username, password):
             container.login_throttle.record_failure(akey)
-            container.audit.append(
-                actor=session.principal.username,
-                role=session.principal.role,
-                action="ADMIN_LOGIN_FAILED",
-                object_type="admin",
-                object_id=username[:200],
-                detail={"session_user": session.principal.username},
-            )
+            _record_admin_event(container, session, "ADMIN_LOGIN_FAILED", username[:200])
             return _render_admin_error("管理员账号或密码错误。", 401)
 
         container.login_throttle.record_success(akey)
         upgraded = container.sessions.grant_admin(session_token)  # type: ignore[arg-type]
         if upgraded is None:
             if session.principal.ephemeral:
-                container.audit.append(
-                    actor=session.principal.username,
-                    role=session.principal.role,
-                    action="ADMIN_LOGIN_REFUSED",
-                    object_type="admin",
-                    object_id=username[:200],
-                    detail={"session_user": session.principal.username, "reason": "test_account"},
+                _record_admin_event(
+                    container, session, "ADMIN_LOGIN_REFUSED", username[:200],
+                    reason="test_account",
                 )
                 return _render_admin_error(
                     "测试账号不能登录管理员。请使用 OpenAgent 正常登录的用户。", 403
@@ -1305,14 +1291,7 @@ def create_audit_app(container: AppContainer) -> FastAPI:
         session_token = request.cookies.get(_SESSION_COOKIE)
         session = container.sessions.get(session_token)
         if session is not None and container.sessions.revoke_admin(session_token):  # type: ignore[arg-type]
-            container.audit.append(
-                actor=session.principal.username,
-                role=session.principal.role,
-                action="ADMIN_LOGOUT",
-                object_type="admin",
-                object_id=settings.admin_username,
-                detail={"session_user": session.principal.username},
-            )
+            _record_admin_event(container, session, "ADMIN_LOGOUT", settings.admin_username)
         return RedirectResponse("/ui/sessions", status_code=302)
 
     @app.get("/ui/sessions", response_class=HTMLResponse)
