@@ -204,15 +204,21 @@ class RetentionJob:
         self._commit_archive_state(archive_cutoff)
         return len(due), 0
 
+    def _write_json(self, key: str, payload) -> None:
+        """Store ``payload`` as a UTF-8 JSON object under ``key``."""
+        self._store.put(key, json.dumps(payload).encode("utf-8"))
+
+    def _read_json(self, key: str):
+        """Load the UTF-8 JSON object stored under ``key``."""
+        return json.loads(self._store.get(key).decode("utf-8"))
+
     def _commit_archive_state(self, archive_cutoff: datetime) -> None:
         """Record the completed run; only called after the manifest write
         succeeded, so a failure here at worst re-archives the same entries
         on the retry (the archive target is write-once)."""
-        self._store.put(
+        self._write_json(
             _ARCHIVE_STATE_KEY,
-            json.dumps(
-                {"cutoff": archive_cutoff.isoformat(), "max_seq": self._db.max_audit_seq()}
-            ).encode("utf-8"),
+            {"cutoff": archive_cutoff.isoformat(), "max_seq": self._db.max_audit_seq()},
         )
         # Legacy per-seq set is subsumed by the state now.
         try:
@@ -222,21 +228,18 @@ class RetentionJob:
 
     def _read_archive_state(self) -> tuple[datetime, int] | None:
         try:
-            payload = json.loads(self._store.get(_ARCHIVE_STATE_KEY).decode("utf-8"))
+            payload = self._read_json(_ARCHIVE_STATE_KEY)
             return datetime.fromisoformat(payload["cutoff"]), int(payload["max_seq"])
         except Exception:
             return None
 
     def _write_watermark(self, last_seq: int) -> None:
-        self._store.put(
-            _WATERMARK_KEY,
-            json.dumps({"last_seq": last_seq}).encode("utf-8"),
-        )
+        self._write_json(_WATERMARK_KEY, {"last_seq": last_seq})
 
     def _read_archived_seqs(self) -> set[int]:
         """Legacy set of seq values already archived (migration source)."""
         try:
-            payload = json.loads(self._store.get(_ARCHIVED_SEQS_KEY).decode("utf-8"))
+            payload = self._read_json(_ARCHIVED_SEQS_KEY)
             return {int(seq) for seq in payload.get("seqs", [])}
         except Exception:
             return set()
