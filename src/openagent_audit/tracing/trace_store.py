@@ -206,17 +206,7 @@ class LocalTraceStore:
             entry["last_ts"] = max(entry["last_ts"], t.timestamp)
             # Same display rule as the Langfuse path: strip the "agent:" prefix.
             entry["agent_tags"].add(t.agent_tag.removeprefix("agent:"))
-        return [
-            {
-                "session_id": s["session_id"],
-                "user_id": s["user_id"],
-                "trace_count": s["trace_count"],
-                "first_ts": s["first_ts"],
-                "last_ts": s["last_ts"],
-                "agent_tags": sorted(s["agent_tags"]),
-            }
-            for s in sessions.values()
-        ]
+        return [_session_row(s, s["trace_count"]) for s in sessions.values()]
 
 
 def _parse_obs_time(raw_ts) -> datetime | None:
@@ -278,18 +268,25 @@ def _copy_session_index(index: dict[str, dict]) -> dict[str, dict]:
     }
 
 
+def _session_row(entry: dict, trace_count: int) -> dict:
+    """Session-list row shared by the in-memory and Langfuse listings.
+
+    ``trace_count`` is supplied by the caller: the in-memory index counts
+    traces as it folds them, while the Langfuse index keeps a ``trace_ids``
+    set. Keys and their order match the former inline dicts.
+    """
+    return {
+        "session_id": entry["session_id"],
+        "user_id": entry["user_id"],
+        "trace_count": trace_count,
+        "first_ts": entry["first_ts"],
+        "last_ts": entry["last_ts"],
+        "agent_tags": sorted(entry["agent_tags"]),
+    }
+
+
 def _index_rows(index: dict[str, dict]) -> list[dict]:
-    return [
-        {
-            "session_id": s["session_id"],
-            "user_id": s["user_id"],
-            "trace_count": len(s["trace_ids"]),
-            "first_ts": s["first_ts"],
-            "last_ts": s["last_ts"],
-            "agent_tags": sorted(s["agent_tags"]),
-        }
-        for s in index.values()
-    ]
+    return [_session_row(s, len(s["trace_ids"])) for s in index.values()]
 
 
 class LangfuseTraceStore:
