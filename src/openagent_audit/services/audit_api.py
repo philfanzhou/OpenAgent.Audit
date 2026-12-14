@@ -1226,6 +1226,17 @@ def create_audit_app(container: AppContainer) -> FastAPI:
         if session is None:
             return RedirectResponse("/ui/login", status_code=302)
 
+        def _render_admin_error(error: str, status_code: int, **extra) -> Response:
+            """Re-render the admin step-up form with *error* and *status_code*."""
+            return render(
+                request,
+                "admin_login.html",
+                error=error,
+                session_user=session.principal.username,
+                status_code=status_code,
+                **extra,
+            )
+
         # Cooldown is checked before the password so a locked-out account
         # cannot use the form as a credential oracle.
         waiting = container.sessions.admin_cooldown_remaining(session.principal.username)
@@ -1233,13 +1244,8 @@ def create_audit_app(container: AppContainer) -> FastAPI:
             _record_admin_login_blocked(
                 container, session, username[:200], reason="cooldown", retry_after=waiting
             )
-            return render(
-                request,
-                "admin_login.html",
-                error=_cooldown_message(waiting),
-                session_user=session.principal.username,
-                wait_seconds=waiting,
-                status_code=429,
+            return _render_admin_error(
+                _cooldown_message(waiting), 429, wait_seconds=waiting
             )
 
         # Failure throttle keyed on the session user: the cooldown above only
@@ -1251,13 +1257,10 @@ def create_audit_app(container: AppContainer) -> FastAPI:
             _record_admin_login_blocked(
                 container, session, username[:200], reason="failure_throttle", retry_after=throttled
             )
-            return render(
-                request,
-                "admin_login.html",
-                error=f"管理员密码错误次数过多，请 {int(throttled) + 1} 秒后再试。",
-                session_user=session.principal.username,
+            return _render_admin_error(
+                f"管理员密码错误次数过多，请 {int(throttled) + 1} 秒后再试。",
+                429,
                 wait_seconds=throttled,
-                status_code=429,
             )
 
         if not _admin_credentials_match(settings, username, password):
@@ -1270,13 +1273,7 @@ def create_audit_app(container: AppContainer) -> FastAPI:
                 object_id=username[:200],
                 detail={"session_user": session.principal.username},
             )
-            return render(
-                request,
-                "admin_login.html",
-                error="管理员账号或密码错误。",
-                session_user=session.principal.username,
-                status_code=401,
-            )
+            return _render_admin_error("管理员账号或密码错误。", 401)
 
         container.login_throttle.record_success(akey)
         upgraded = container.sessions.grant_admin(session_token)  # type: ignore[arg-type]
@@ -1290,22 +1287,13 @@ def create_audit_app(container: AppContainer) -> FastAPI:
                     object_id=username[:200],
                     detail={"session_user": session.principal.username, "reason": "test_account"},
                 )
-                return render(
-                    request,
-                    "admin_login.html",
-                    error="测试账号不能登录管理员。请使用 OpenAgent 正常登录的用户。",
-                    session_user=session.principal.username,
-                    status_code=403,
+                return _render_admin_error(
+                    "测试账号不能登录管理员。请使用 OpenAgent 正常登录的用户。", 403
                 )
             # lost a race with another tab; still cooling down
             waiting = container.sessions.admin_cooldown_remaining(session.principal.username)
-            return render(
-                request,
-                "admin_login.html",
-                error=_cooldown_message(waiting),
-                session_user=session.principal.username,
-                wait_seconds=waiting,
-                status_code=429,
+            return _render_admin_error(
+                _cooldown_message(waiting), 429, wait_seconds=waiting
             )
 
         _record_admin_login(container, settings, session)
