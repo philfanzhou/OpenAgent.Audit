@@ -296,6 +296,51 @@ class TestGatewayAttachmentIngest:
         key = markers[0].split("s3://agent-media/")[1].split("|")[0]
         assert media_gateway["reader"].decrypt(key) == PNG
 
+    def test_id_card_in_generated_key_is_not_masked(self, media_gateway, monkeypatch):
+        """A random media key can contain 18 digits that pass the ID-card
+        checksum. Masking must leave the marker's object key intact while
+        still masking genuine PII in the observation text."""
+        id_card = "110105194912310003"
+        media_key_hex = "aa" + id_card + "ff" + "0123456789"
+        monkeypatch.setattr(
+            "openagent_audit.media.service.uuid.uuid4",
+            lambda: SimpleNamespace(hex=media_key_hex),
+        )
+        payload = _payload_with_attachments(_media_meta(PNG))
+        span = payload["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+        input_attr = next(
+            attr for attr in span["attributes"]
+            if attr["key"] == "langfuse.observation.input"
+        )
+        input_attr["value"]["stringValue"] = f"帮我看看附件，身份证号{id_card}"
+
+        resp = media_gateway["client"].post(
+            "/v1/traces", json=payload, headers={"Authorization": "Bearer gw-secret"}
+        )
+
+        assert resp.status_code == 200, resp.text
+        (forwarded,) = media_gateway["forwarded"]
+        forwarded_span = forwarded["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+        attrs = {
+            a["key"]: a.get("value", {}).get("stringValue")
+            for a in forwarded_span["attributes"]
+        }
+        lines = attrs["langfuse.observation.input"].splitlines()
+        marker = next(line for line in lines if "⟦MEDIA#" in line)
+        text = "\n".join(line for line in lines if "⟦MEDIA#" not in line)
+
+        # the generated object key survives masking and still decrypts
+        assert "⟦ID_CARD#" not in marker
+        assert f"{media_key_hex}.enc" in marker
+        assert "|chart.png|image/png|70⟧" in marker
+        key = marker.split("s3://agent-media/")[1].split("|")[0]
+        assert key.endswith(f"{media_key_hex}.enc")
+        assert media_gateway["reader"].decrypt(key) == PNG
+
+        # genuine PII in the user text is still masked
+        assert id_card not in text
+        assert "⟦ID_CARD#" in text
+
     def test_bad_attachment_fails_the_whole_batch(self, media_gateway):
         payload = _payload_with_attachments(
             {**_media_meta(PNG), "bytes": 999},  # size mismatch -> fail closed

@@ -192,7 +192,13 @@ def _attachment_sort_key(key: str) -> tuple[int, str]:
     return (0, suffix) if not suffix.isdigit() else (int(suffix), suffix)
 
 
-def extract_span_attachments(span: JsonDict, *, media, protect: Callable[[str], Any]) -> int:
+def extract_span_attachments(
+    span: JsonDict,
+    *,
+    media,
+    protect: Callable[[str], Any],
+    deferred_markers: list[str] | None = None,
+) -> int:
     """Extract attachment attributes from one span, in place.
 
     For every ``openagent.attachment.N`` attribute the base64 payload is
@@ -206,6 +212,11 @@ def extract_span_attachments(span: JsonDict, *, media, protect: Callable[[str], 
     An attachment without ``dataB64`` (file too large to publish, or the read
     failed on the engine side) becomes a metadata-only marker with ``-`` as
     the url: the console shows the file existed, without a view action.
+
+    When *deferred_markers* is given, the marker lines are collected there
+    instead of being written to the span yet. The gateway uses this to append
+    them after PII masking, so the maskers cannot rewrite the random object
+    keys inside the markers. Without it, the markers are written immediately.
 
     Raises on anything malformed — the caller treats that as fail-closed and
     drops the whole batch, never forwarding the raw bytes anywhere.
@@ -237,7 +248,11 @@ def extract_span_attachments(span: JsonDict, *, media, protect: Callable[[str], 
         mime = str(meta.get("mediaType") or "application/octet-stream")
         data_b64 = meta.get("dataB64")
         if data_b64 is None:
-            markers.append(f"⟦{MEDIA_MARKER_TYPE}#-|{name}|{mime}|{int(meta.get('bytes') or 0)}⟧")
+            masked_name = _mask_display_name(name, protect)
+            safe_mime = str(mime).replace("⟦", "").replace("⟧", "").replace("|", "")
+            markers.append(
+                f"⟦{MEDIA_MARKER_TYPE}#-|{masked_name}|{safe_mime}|{int(meta.get('bytes') or 0)}⟧"
+            )
             continue
 
         try:
@@ -267,11 +282,19 @@ def extract_span_attachments(span: JsonDict, *, media, protect: Callable[[str], 
     doomed_ids = {id(attr) for attr in attachment_attrs}
     span["attributes"] = [attr for attr in attrs if id(attr) not in doomed_ids]
 
+    if deferred_markers is not None:
+        deferred_markers.extend(markers)
+    else:
+        _append_attachment_markers(span, markers)
+    return len(markers)
+
+
+def _append_attachment_markers(span: JsonDict, markers: list[str]) -> None:
+    """Append ``⟦MEDIA#…⟧`` marker lines to the span's observation input."""
     existing = _first_attr(span, ("langfuse.observation.input",))
     line = "\n".join(markers)
     new_input = f"{existing}\n{line}" if existing else line
     _set_attr(span, "langfuse.observation.input", new_input)
-    return len(markers)
 
 
 def _parse_attachment_meta(attr: JsonDict) -> JsonDict:
@@ -552,8 +575,11 @@ def process_otlp_payload(
     *media* (:class:`~openagent_audit.media.service.MediaService`) extracts
     attachment attributes (``openagent.attachment.N``) before masking: the
     bytes are sealed into the media object store and replaced by a
-    ``⟦MEDIA#…⟧`` marker on the observation input. Any failure aborts the
-    batch exactly like a masking failure.
+    ``⟦MEDIA#…⟧`` marker on the observation input. The markers are appended
+    only after masking so the PII recognizers cannot rewrite their object
+    keys (a random UUID key can contain an 18-digit substring that passes the
+    ID-card checksum). Any failure aborts the batch exactly like a masking
+    failure.
     """
     first_span = next(iter_spans(payload), {})
     trace_id = _hex_trace_id(first_span.get("traceId"))
@@ -586,7 +612,13 @@ def process_otlp_payload(
                     )
                 for span in _as_dicts(scope_spans.get("spans")):
                     _select_scope(batch, span, session_attrs, "span")
-                    extract_span_attachments(span, media=media, protect=batch.protect)
+                    pending_markers: list[str] = []
+                    extract_span_attachments(
+                        span,
+                        media=media,
+                        protect=batch.protect,
+                        deferred_markers=pending_markers,
+                    )
                     mask_span(
                         span,
                         pipeline=pipeline,
@@ -596,6 +628,8 @@ def process_otlp_payload(
                         agent_attrs=agent_attrs,
                         protect=batch.protect,
                     )
+                    if pending_markers:
+                        _append_attachment_markers(span, pending_markers)
 
     if batch.replayed_ids:
         _restore_ids(payload, batch.replayed_ids)
