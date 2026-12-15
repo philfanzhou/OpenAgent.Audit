@@ -315,7 +315,7 @@ class TestGatewayAttachmentIngest:
         input_attr["value"]["stringValue"] = f"帮我看看附件，身份证号{id_card}"
 
         resp = media_gateway["client"].post(
-            "/v1/traces", payload, headers={"Authorization": "Bearer gw-secret"}
+            "/v1/traces", json=payload, headers={"Authorization": "Bearer gw-secret"}
         )
 
         assert resp.status_code == 200, resp.text
