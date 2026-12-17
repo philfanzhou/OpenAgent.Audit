@@ -133,52 +133,6 @@ class AuthorizationError(Exception):
 _NEGATIVE_CACHE_SECONDS = 5.0
 
 
-class LoginThrottle:
-    """In-process brute-force guard for password-backed logins.
-
-    The admin cooldown only arms after a *successful* admin session ends, and
-    PBKDF2 only slows each guess — without this, a failed password can be
-    retried indefinitely (and every attempt appends an audit entry, an easy
-    log-flooding vector). After ``max_failures`` consecutive failures the key
-    is locked for ``lockout_seconds`` (doubling per further failure, capped).
-
-    Per-process state: correct for the single-worker deployment the audit
-    services run in (uvicorn default); document multi-worker deployments as
-    needing one process per shared store.
-    """
-
-    def __init__(self, *, max_failures: int = 5, lockout_seconds: float = 30.0) -> None:
-        self._max_failures = max_failures
-        self._base_lockout = lockout_seconds
-        self._lock = threading.Lock()
-        self._failures: dict[str, tuple[int, float]] = {}
-
-    def _locked_until(self, failures: int, now: float) -> float:
-        if failures < self._max_failures:
-            return 0.0
-        return now + min(
-            self._base_lockout * (2 ** (failures - self._max_failures)), 900.0
-        )
-
-    def retry_after(self, key: str) -> float:
-        """Seconds the key must still wait, 0 when login may be attempted."""
-        with self._lock:
-            failures, locked_until = self._failures.get(key, (0, 0.0))
-            remaining = locked_until - time.monotonic()
-            return remaining if remaining > 0 else 0.0
-
-    def record_failure(self, key: str) -> None:
-        now = time.monotonic()
-        with self._lock:
-            failures, _ = self._failures.get(key, (0, 0.0))
-            failures += 1
-            self._failures[key] = (failures, self._locked_until(failures, now))
-
-    def record_success(self, key: str) -> None:
-        with self._lock:
-            self._failures.pop(key, None)
-
-
 def check(principal: Principal | None, permission: str) -> Principal:
     """Raise unless *principal* holds *permission*.
 
@@ -568,6 +522,10 @@ class LoginThrottle:
                 self._failures.pop(key, None)
                 return 0
             return remaining
+
+    def retry_after(self, key: str) -> float:
+        """Alias of :meth:`locked_for` kept for the callers shared with upstream."""
+        return float(self.locked_for(key))
 
     def record_failure(self, key: str) -> int:
         """Count one failed attempt.

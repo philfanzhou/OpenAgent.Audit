@@ -149,8 +149,6 @@ class AppContainer:
     login_throttle: LoginThrottle = field(default_factory=LoginThrottle)
     # Display timezone: entries are stored in UTC and rendered in this zone.
     display_tz: object = field(default_factory=lambda: UTC)
-    # Brute-force guard for the password-backed login paths.
-    login_throttle: LoginThrottle = field(default_factory=LoginThrottle)
 
 
 def build_container(settings: Settings) -> AppContainer:
