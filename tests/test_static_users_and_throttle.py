@@ -387,7 +387,7 @@ class TestLoginLockoutEndpoints:
             "/console/api/login/test", json={"username": "alice", "password": "pw-alice"}
         )
         assert frozen.status_code == 429
-        assert "登录失败次数过多" in frozen.json()["detail"]
+        assert "次数过多" in frozen.json()["detail"]  # upstream wording: 管理员密码错误次数过多
 
     def test_form_login_is_frozen_too(self, tmp_path, keypair):
         client, _ = self._client(tmp_path, keypair)
@@ -448,7 +448,7 @@ class TestLoginLockoutEndpoints:
             "/v1/admin/login", json={"username": "admin", "password": "admin@123456"}
         )
         assert frozen.status_code == 429
-        assert "登录失败次数过多" in frozen.json()["detail"]
+        assert "次数过多" in frozen.json()["detail"]  # upstream wording: 管理员密码错误次数过多
 
     def test_lockout_is_audited(self, tmp_path, keypair):
         client, container = self._client(tmp_path, keypair)
