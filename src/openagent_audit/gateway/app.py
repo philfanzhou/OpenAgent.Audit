@@ -26,7 +26,6 @@ import hmac
 import logging
 import threading
 import time
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -267,14 +266,6 @@ async def _read_body_limited(request: Request, limit: int) -> bytes | None:
     return b"".join(chunks)
 
 
-def _count_spans(deps: GatewayDeps) -> Callable[[int], None]:
-    def _record(n: int) -> None:
-        deps.counters.record_spans_masked(n)
-        deps.drop_monitor.record_spans_patched(n)
-
-    return _record
-
-
 def create_gateway_app(deps: GatewayDeps | None = None) -> FastAPI:
     deps = deps or build_gateway_deps()
     app = FastAPI(title="openagent-audit masking gateway", docs_url=None, redoc_url=None)
@@ -291,6 +282,10 @@ def create_gateway_app(deps: GatewayDeps | None = None) -> FastAPI:
             "gateway": counters.snapshot(),
             "drops": deps.drop_monitor.snapshot(),
         }
+
+    def record_masked_spans(count: int) -> None:
+        deps.counters.record_spans_masked(count)
+        deps.drop_monitor.record_spans_patched(count)
 
     def _ingest(request: Request, body: bytes, path_style: str):
         if not _authorize(settings, request):
@@ -314,19 +309,19 @@ def create_gateway_app(deps: GatewayDeps | None = None) -> FastAPI:
                 {"detail": f"请求体无法解析为 OTLP: {exc.user_message}"}, status_code=400
             )
 
-        spans = list(iter_spans(payload))
-        if not spans:
+        span_count = sum(1 for _ in iter_spans(payload))
+        if not span_count:
             # Valid but empty export: nothing to mask or forward.
             return {"ok": True, "spans": 0, "transport": path_style}
 
         # Bound the work one request can force (each span runs the full PII
         # pipeline: regex/NER plus an AES-GCM seal per entity).
-        if len(spans) > settings.gateway_max_spans:
+        if span_count > settings.gateway_max_spans:
             counters.record_batch_rejected()
             return JSONResponse(
                 {
                     "detail": (
-                        f"单个请求包含 {len(spans)} 个 span，超过上限 "
+                        f"单个请求包含 {span_count} 个 span，超过上限 "
                         f"{settings.gateway_max_spans}；请在 Agent 侧减小导出批大小"
                     )
                 },
@@ -341,7 +336,7 @@ def create_gateway_app(deps: GatewayDeps | None = None) -> FastAPI:
                 session_attrs=settings.gateway_session_attrs,
                 user_attrs=settings.gateway_user_attrs,
                 agent_attrs=settings.gateway_agent_attrs,
-                on_batch_masked=_count_spans(deps),
+                on_batch_masked=record_masked_spans,
                 media=deps.media,
             )
         except Exception as exc:

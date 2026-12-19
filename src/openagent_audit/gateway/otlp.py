@@ -1,26 +1,9 @@
 """OTLP span tree: recursive masking for nested content-bearing fields.
 
-The original implementation only masked ``span.attributes``' ``stringValue``
-scalars whose key starts with one of the configured prefixes. That left
-these paths unmasked and forwarded in the clear to Langfuse:
-
-* span ``name``                           — may contain PII in the metric name
-* span ``status.message``                 — error descriptions
-* ``events[*].attributes``                — span events with their own attributes
-* ``events[*].name``                      — event names
-* ``resource.attributes``                 — service-level metadata
-* ``scope.name`` / ``scope.version``      — instrumentation scope
-* nested attribute values (arrays/objects) — any structured content
-
-This module now applies the same detection pipeline recursively, and any
-field that the PII engine does not flag passes through unchanged — the
-engine is still the sole determinant of what is sensitive.
-
-Batch atomicity: every entity in a payload is collected by one
-:func:`~openagent_audit.pii.masking.protect_batch` and written to the vault in
-a single transaction. A failure anywhere in the batch therefore leaves no
-ciphertext behind, matching the fail-closed rule that such a batch is never
-forwarded.
+Span and event names and status messages are scanned directly. Attribute
+values are selected by prefix, preserving identifiers used for correlation.
+Resource and scope masking run in the same batch as span masking. Entity
+rows are committed together when the batch succeeds.
 """
 
 from __future__ import annotations
@@ -336,11 +319,10 @@ def _mask_display_name(name: str, protect: Callable[[str], Any]) -> str:
 _PLACEHOLDER_RE = re.compile(r"⟦([^⟧|]*)#([0-9a-fA-F]{8,})\|([^⟧]*)⟧")
 
 
-
 def _first_attr(span: JsonDict, candidates: Iterable[str]) -> str | None:
     attrs = {
         a.get("key"): _attr_value(a)
-        for a in (_as_dicts(span.get("attributes")))
+        for a in _as_dicts(span.get("attributes"))
     }
     for key in candidates:
         value = attrs.get(key)
@@ -361,6 +343,25 @@ def _resolve_protect(pipeline, *, trace_id, session_id):
     return protect
 
 
+def _mask_text_field(node: JsonDict, field: str, protect) -> None:
+    text = node.get(field)
+    if isinstance(text, str) and text:
+        result = protect(text)
+        if result.entities:
+            node[field] = result.masked_text
+
+
+def _mask_span_attributes(node: JsonDict, prefixes: tuple[str, ...], protect) -> None:
+    """Span and event attributes share the same correlation ID exclusions."""
+    for attr in _as_dicts(node.get("attributes")):
+        key = attr.get("key", "")
+        if not _is_content_key(key, prefixes) or key in _ID_ATTRIBUTE_KEYS:
+            continue
+        attr["value"] = _mask_any_value(
+            attr.get("value"), key=key, protect=protect, prefixes=prefixes
+        )
+
+
 def mask_span(
     span: JsonDict,
     *,
@@ -379,65 +380,27 @@ def mask_span(
     *protect* is the batch-aware masking callable; when omitted a per-call
     pipeline write is used (the historical behaviour).
     """
+    session_id = _first_attr(span, session_attrs)
     if protect is None:
         protect = _resolve_protect(
             pipeline,
             trace_id=_hex_trace_id(span.get("traceId")) or span.get("traceId"),
-            session_id=_first_attr(span, session_attrs),
+            session_id=session_id,
         )
 
-    session_id = _first_attr(span, session_attrs)
     user_id = _first_attr(span, user_attrs)
     agent_id = _first_attr(span, agent_attrs)
 
-    # 1. attributes — string, array and key/value list values alike
-    for attr in _as_dicts(span.get("attributes")):
-        key = attr.get("key", "")
-        if not _is_content_key(key, tuple(content_prefixes)) or key in _ID_ATTRIBUTE_KEYS:
-            continue
-        attr["value"] = _mask_any_value(
-            attr.get("value"), key=key, protect=protect, prefixes=tuple(content_prefixes)
-        )
-
-    # 2. span name (the metric name that usually mirrors the route)
-    name = span.get("name")
-    if isinstance(name, str) and name:
-        name_result = protect(name)
-        if name_result.entities:
-            span["name"] = name_result.masked_text
-
-    # 3. status.message
+    prefixes = tuple(content_prefixes)
+    _mask_span_attributes(span, prefixes, protect)
+    _mask_text_field(span, "name", protect)
     status = span.get("status")
     if isinstance(status, dict):
-        msg = status.get("message")
-        if isinstance(msg, str) and msg:
-            msg_result = protect(msg)
-            if msg_result.entities:
-                status["message"] = msg_result.masked_text
+        _mask_text_field(status, "message", protect)
 
-    # 4. span events (a list of {name, attributes, timeUnixNano, ...})
-    events = span.get("events")
-    if isinstance(events, list):
-        for event in events:
-            if isinstance(event, dict):
-                event_name = event.get("name")
-                if isinstance(event_name, str) and event_name:
-                    ev_result = protect(event_name)
-                    if ev_result.entities:
-                        event["name"] = ev_result.masked_text
-                for ev_attr in _as_dicts(event.get("attributes")):
-                    ev_key = ev_attr.get("key", "")
-                    if not _is_content_key(ev_key, tuple(content_prefixes)) or ev_key in _ID_ATTRIBUTE_KEYS:
-                        continue
-                    ev_attr["value"] = _mask_any_value(
-                        ev_attr.get("value"),
-                        key=ev_key,
-                        protect=protect,
-                        prefixes=tuple(content_prefixes),
-                    )
-
-    # 5. resource-level attributes (outer envelope)
-    # Handled by mask_resource() below when iterating resourceSpans.
+    for event in _as_dicts(span.get("events")):
+        _mask_text_field(event, "name", protect)
+        _mask_span_attributes(event, prefixes, protect)
 
     # identifier mapping for Langfuse (session/user first-class, agent as tag)
     if session_id:
@@ -569,7 +532,7 @@ def process_otlp_payload(
     before the payload is forwarded.
 
     All entities found in the payload are persisted through ONE
-    ``protect_batch``: if any step raises, nothing is written, so a dropped
+    ``pipeline.batch``: if any step raises, nothing is written, so a dropped
     (fail-closed) batch never leaves orphan ciphertext rows behind.
 
     *media* (:class:`~openagent_audit.media.service.MediaService`) extracts
@@ -585,6 +548,7 @@ def process_otlp_payload(
     trace_id = _hex_trace_id(first_span.get("traceId"))
     session_id = _first_attr(first_span, session_attrs) if first_span else None
 
+    span_count = 0
     with pipeline.batch(trace_id=trace_id, session_id=session_id) as batch:
         if not isinstance(payload, dict):
             return payload
@@ -600,9 +564,10 @@ def process_otlp_payload(
                     protect=batch.protect,
                 )
             for scope_spans in _as_dicts(resource_spans.get("scopeSpans")):
+                spans = _as_dicts(scope_spans.get("spans"))
                 scope = scope_spans.get("scope")
                 if isinstance(scope, dict):
-                    first = next(iter(_as_dicts(scope_spans.get("spans"))), {})
+                    first = spans[0] if spans else {}
                     _select_scope(batch, first, session_attrs, "scope")
                     mask_scope(
                         scope,
@@ -610,7 +575,8 @@ def process_otlp_payload(
                         content_prefixes=content_prefixes,
                         protect=batch.protect,
                     )
-                for span in _as_dicts(scope_spans.get("spans")):
+                span_count += len(spans)
+                for span in spans:
                     _select_scope(batch, span, session_attrs, "span")
                     pending_markers: list[str] = []
                     extract_span_attachments(
@@ -633,7 +599,6 @@ def process_otlp_payload(
 
     if batch.replayed_ids:
         _restore_ids(payload, batch.replayed_ids)
-    span_count = sum(1 for _ in iter_spans(payload))
     if on_batch_masked is not None:
         on_batch_masked(span_count)
     return payload
