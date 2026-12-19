@@ -54,10 +54,10 @@ services:
     entrypoint: >
       /bin/sh -c "
       set -e;
-      until mc alias list local >/dev/null 2>&1; do echo 'waiting for minio'; sleep 1; done;
-      mc mb --ignore-existing local/langfuse-events;
-      mc mb --ignore-existing local/agent-media;
-      mc mb --ignore-existing --with-lock local/audit-archive;
+      timeout 90s mc ready LOCAL;
+      mc mb --ignore-existing LOCAL/langfuse-events;
+      mc mb --ignore-existing LOCAL/agent-media;
+      mc mb --ignore-existing --with-lock LOCAL/audit-archive;
       echo 'buckets ready'"
 
   langfuse-worker:
