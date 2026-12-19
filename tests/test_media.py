@@ -4,11 +4,14 @@ safety, S3 backend."""
 from __future__ import annotations
 
 import base64
+from unittest.mock import Mock
 
 import pytest
 
 from openagent_audit.media.objectstore import LocalObjectStore, S3ObjectStore
 from openagent_audit.media.service import MediaService
+from openagent_audit.services.decrypt_client import DecryptGateway
+from openagent_audit.services.reveal_service import RevealError, RevealService
 
 
 @pytest.fixture()
@@ -103,3 +106,43 @@ def test_s3_object_store_via_fake():
     store.delete("a/b.enc")
     with pytest.raises(Exception):
         store.get("a/b.enc")
+
+
+@pytest.fixture()
+def media_reveal():
+    decrypt = Mock(spec=DecryptGateway)
+    service = RevealService(decrypt=decrypt, vault=None, audit=None, media_bucket="uploads")
+
+    def reveal(key):
+        return service.reveal_media(key, actor="admin", role="admin", session_user="alice")
+
+    return reveal, decrypt.decrypt_media
+
+
+@pytest.mark.parametrize("prefix", ["", "s3://uploads/"])
+def test_media_reveal_forwards_validated_key_and_identity(media_reveal, prefix):
+    reveal, decrypt = media_reveal
+    decrypt.return_value = PNG
+    assert reveal(prefix + "agent-media/2026/file") == PNG
+    decrypt.assert_called_once_with("agent-media/2026/file", actor="admin", session_user="alice")
+
+
+@pytest.mark.parametrize(
+    "key",
+    [None, "s3://other/agent-media/file", "archive/file", "agent-media/../file", "agent-media/" + "x" * 501],
+)
+def test_media_reveal_rejects_invalid_key_before_decryption(media_reveal, key):
+    reveal, decrypt = media_reveal
+    with pytest.raises(RevealError) as error:
+        reveal(key)
+    assert (error.value.code, error.value.status_code) == ("invalid_key", 400)
+    decrypt.assert_not_called()
+
+
+@pytest.mark.parametrize("missing", [KeyError, FileNotFoundError])
+def test_media_reveal_maps_missing_objects_to_not_found(media_reveal, missing):
+    reveal, decrypt = media_reveal
+    decrypt.side_effect = missing
+    with pytest.raises(RevealError) as error:
+        reveal("agent-media/missing")
+    assert (error.value.code, error.value.status_code) == ("not_found", 404)
