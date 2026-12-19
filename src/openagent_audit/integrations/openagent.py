@@ -27,7 +27,7 @@ Communication summary (see docs/openagent-integration.md):
 
 - OpenAgent Agent 进程 -> Langfuse：唯一 trace 通道（Langfuse Python SDK，脱敏在导出线程）
 - OpenAgent Agent 进程 -> 对象存储：加密媒体直传（S3 SDK）
-- OpenAgent 平台 -> audit-api：身份introspect + REST 读取/审批（本模块预留 auth）；
+- OpenAgent 平台 -> audit-api：读取掩码记录，管理员可查看单个实体原文；
   audit 平台不回写业务数据，只按 conversation id 关联。
 """
 

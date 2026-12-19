@@ -1,16 +1,9 @@
 """Integration test against a real Postgres (proposal §01 audit lane).
 
-Requires a disposable container::
-
-    docker run -d --name openagent-audit-pg-test \\
-      -e POSTGRES_USER=audit_owner -e POSTGRES_PASSWORD=testpw \\
-      -e POSTGRES_DB=openagent_audit -p 15432:5432 \\
-      -v "$(pwd)/deploy/audit_db_init.sql:/docker-entrypoint-initdb.d/10_init.sql:ro" \\
-      postgres:17
-
+Use the disposable Postgres setup in README.md. The fixture truncates test tables.
 Skipped automatically when the database is unreachable. Verifies:
 - PostgresAuditDatabase parity with the SQLite implementation
-- the deployment privilege split from deploy/audit_db_init.sql
+- the deployment privilege split from deploy/10_audit_schema.sql
   (agent INSERT-only, audit-api no ciphertext read, decrypt-svc sole reader)
 """
 
@@ -87,27 +80,24 @@ def test_vault_and_audit_flow(pg_db):
     assert pg_db.get_entity("e" * 16) is None
 
 
-def test_restore_request_roundtrip(pg_db):
-    from datetime import datetime, timedelta, timezone
+def test_schema_check_preserves_legacy_approvals(pg_db):
+    with pg_db._connect() as conn:
+        conn.execute(
+            "INSERT INTO restore_request "
+            "(id, object_type, object_id, reason, requested_by, status) "
+            "VALUES ('old', 'entity', 'e', 'legacy', 'alice', 'approved')"
+        )
 
-    from openagent_audit.vault.models import RestoreRequest, RestoreStatus
+    pg_db.init_schema()
 
-    now = datetime.now(timezone.utc)
-    req = RestoreRequest(id="r" * 16, object_type="entity", object_id="e" * 16,
-                         reason="争议处理", requested_by="bob",
-                         status=RestoreStatus.PENDING, created_at=now)
-    pg_db.insert_restore_request(req)
-    got = pg_db.get_restore_request("r" * 16)
-    assert got is not None and got.status is RestoreStatus.PENDING
-    updated = pg_db.update_restore_request(
-        "r" * 16, status=RestoreStatus.APPROVED, approver="carol",
-        decided_at=now, reveal_expires_at=now + timedelta(minutes=10))
-    assert updated.status is RestoreStatus.APPROVED
-    assert len(pg_db.list_restore_requests(RestoreStatus.PENDING)) == 0
+    with pg_db._connect() as conn:
+        assert conn.execute("SELECT id, status FROM restore_request").fetchall() == [
+            ("old", "approved")
+        ]
 
 
 def test_privilege_split(pg_db):
-    """The grant matrix from deploy/audit_db_init.sql, verified live."""
+    """The grant matrix from deploy/10_audit_schema.sql, verified live."""
     import psycopg
 
     # agent_writer: INSERT-only on entity_ciphertext
@@ -138,7 +128,7 @@ def test_privilege_split(pg_db):
             with conn.cursor() as cur:
                 cur.execute("INSERT INTO entity_ciphertext VALUES ('b','T','C')")
         conn.rollback()
-        # restore workflow + audit appends work
+        # Existing deployments retain the legacy table grant and allow audit appends.
         with conn.cursor() as cur:
             cur.execute(
                 "INSERT INTO restore_request (id, object_type, object_id, reason, requested_by, status) "

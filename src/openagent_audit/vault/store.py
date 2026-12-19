@@ -1,8 +1,6 @@
-"""Audit-domain repositories: ciphertext vault + append-only audit log +
-restore requests. The SQLite implementation backs dev and the full test
-suite; :mod:`openagent_audit.vault.postgres_store` is the deployment twin
-with identical semantics (see ``deploy/audit_db_init.sql`` for grants — the
-Agent account gets INSERT-only on ``entity_ciphertext``).
+"""SQLite audit log and ciphertext vault for development and tests.
+
+Production uses postgres_store with grants defined in deploy/10_audit_schema.sql.
 """
 
 from __future__ import annotations
@@ -16,12 +14,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from openagent_audit.vault.hashchain import GENESIS_HASH, canonical_entry, entry_hash
-from openagent_audit.vault.models import (
-    AuditEntry,
-    EntityCiphertextRow,
-    RestoreRequest,
-    RestoreStatus,
-)
+from openagent_audit.vault.models import AuditEntry, EntityCiphertextRow
 
 
 def _utcnow() -> datetime:
@@ -34,37 +27,9 @@ def _iso(dt: datetime | None) -> str | None:
 # Seconds to wait for a SQLite lock before raising "database is locked".
 _SQLITE_TIMEOUT_SECONDS = 30
 
-# Free-text filter shared by the restore-request listing and counting queries.
-# Five placeholders, in the order the caller binds them.
-_RESTORE_LIKE_CLAUSE = (
-    "(object_id LIKE ? OR reason LIKE ? OR requested_by LIKE ? OR approver LIKE ? OR id LIKE ?)"
-)
-
-
-def _restore_filter(
-    query: str, status: RestoreStatus | None, q: str | None
-) -> tuple[str, list[object]]:
-    """Append the restore-request filters shared by listing and counting.
-
-    Both queries filter on the same columns in the same order, so they bind
-    their parameters identically.
-    """
-    params: list[object] = []
-    clauses: list[str] = []
-    if status is not None:
-        clauses.append("status = ?")
-        params.append(status.value)
-    if q:
-        clauses.append(_RESTORE_LIKE_CLAUSE)
-        like = f"%{q}%"
-        params += [like, like, like, like, like]
-    if clauses:
-        query += " WHERE " + " AND ".join(clauses)
-    return query, params
-
 
 class SQLiteAuditDatabase:
-    """Single-file implementation of the three audit-domain tables."""
+    """Store ciphertext, replay keys and audit events in a single SQLite database."""
 
     def __init__(self, path: str | Path, *, now=None) -> None:
         self._memory = str(path) == ":memory:"
@@ -129,6 +94,7 @@ class SQLiteAuditDatabase:
                     entry_hash  TEXT NOT NULL
                 );
 
+                -- Keep existing databases compatible with earlier deployments.
                 CREATE TABLE IF NOT EXISTS restore_request (
                     id                TEXT PRIMARY KEY,
                     object_type       TEXT NOT NULL,
@@ -436,111 +402,6 @@ class SQLiteAuditDatabase:
             detail=json.loads(row["detail"]),
             prev_hash=row["prev_hash"],
             entry_hash=row["entry_hash"],
-        )
-
-    # -- restore requests ----------------------------------------------------
-    def insert_restore_request(self, req: RestoreRequest) -> RestoreRequest:
-        created_at = _iso(req.created_at) or _iso(self._now())
-        with self._lock, self._connect() as conn:
-            conn.execute(
-                "INSERT INTO restore_request (id, object_type, object_id, reason, requested_by, "
-                "trace_id, session_id, status, approver, decision_comment, created_at, decided_at, "
-                "reveal_expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (req.id, req.object_type, req.object_id, req.reason, req.requested_by,
-                 req.trace_id, req.session_id, req.status.value, req.approver,
-                 req.decision_comment, created_at, _iso(req.decided_at),
-                 _iso(req.reveal_expires_at)),
-            )
-        return req
-
-    def update_restore_request(
-        self,
-        request_id: str,
-        *,
-        status: RestoreStatus,
-        approver: str | None = None,
-        decision_comment: str | None = None,
-        decided_at: datetime | None = None,
-        reveal_expires_at: datetime | None = None,
-    ) -> RestoreRequest | None:
-        current = self.get_restore_request(request_id)
-        if current is None:
-            return None
-        updated = RestoreRequest(
-            id=current.id,
-            object_type=current.object_type,
-            object_id=current.object_id,
-            reason=current.reason,
-            requested_by=current.requested_by,
-            trace_id=current.trace_id,
-            session_id=current.session_id,
-            status=status,
-            approver=approver if approver is not None else current.approver,
-            decision_comment=decision_comment if decision_comment is not None else current.decision_comment,
-            created_at=current.created_at,
-            decided_at=decided_at if decided_at is not None else current.decided_at,
-            reveal_expires_at=reveal_expires_at if reveal_expires_at is not None else current.reveal_expires_at,
-        )
-        with self._lock, self._connect() as conn:
-            conn.execute(
-                "UPDATE restore_request SET status=?, approver=?, decision_comment=?, decided_at=?, "
-                "reveal_expires_at=? WHERE id=?",
-                (updated.status.value, updated.approver, updated.decision_comment,
-                 _iso(updated.decided_at), _iso(updated.reveal_expires_at), request_id),
-            )
-        return updated
-
-    def get_restore_request(self, request_id: str) -> RestoreRequest | None:
-        with self._connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM restore_request WHERE id = ?", (request_id,)
-            ).fetchone()
-        return self._restore_row(row)
-
-    def list_restore_requests(
-        self,
-        status: RestoreStatus | None = None,
-        q: str | None = None,
-        limit: int | None = None,
-        offset: int = 0,
-    ) -> list[RestoreRequest]:
-        query, params = _restore_filter("SELECT * FROM restore_request", status, q)
-        query += " ORDER BY created_at DESC"
-        if limit is not None:
-            query += " LIMIT ? OFFSET ?"
-            params += [limit, offset]
-        with self._connect() as conn:
-            rows = conn.execute(query, params).fetchall()
-        return [self._restore_row(r) for r in rows]
-
-    def count_restore_requests(
-        self, status: RestoreStatus | None = None, q: str | None = None
-    ) -> int:
-        query, params = _restore_filter("SELECT COUNT(*) FROM restore_request", status, q)
-        with self._connect() as conn:
-            (n,) = conn.execute(query, params).fetchone()
-        return int(n)
-
-    @staticmethod
-    def _restore_row(row: sqlite3.Row | None) -> RestoreRequest | None:
-        if row is None:
-            return None
-        return RestoreRequest(
-            id=row["id"],
-            object_type=row["object_type"],
-            object_id=row["object_id"],
-            reason=row["reason"],
-            requested_by=row["requested_by"],
-            trace_id=row["trace_id"],
-            session_id=row["session_id"],
-            status=RestoreStatus(row["status"]),
-            approver=row["approver"],
-            decision_comment=row["decision_comment"],
-            created_at=datetime.fromisoformat(row["created_at"]) if row["created_at"] else None,
-            decided_at=datetime.fromisoformat(row["decided_at"]) if row["decided_at"] else None,
-            reveal_expires_at=datetime.fromisoformat(row["reveal_expires_at"])
-            if row["reveal_expires_at"]
-            else None,
         )
 
 

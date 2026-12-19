@@ -83,7 +83,7 @@ class Settings:
     env: str = "dev"
 
     # Audit domain storage. sqlite for dev/tests, postgres for deployment
-    # (see deploy/audit_db_init.sql for the production schema and grants).
+    # (see deploy/10_audit_schema.sql for the production schema and grants).
     audit_db_url: str = _DEFAULT_AUDIT_DB_URL
 
     # Shared secret between audit-api and decrypt-svc (bearer token).

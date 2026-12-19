@@ -1,7 +1,7 @@
 """Postgres twin of :class:`openagent_audit.vault.store.SQLiteAuditDatabase`.
 
 Deployment target for the audit domain (``audit-db`` in docker-compose).
-Grants in ``deploy/audit_db_init.sql`` enforce the proposal's privilege
+Grants in ``deploy/10_audit_schema.sql`` enforce the proposal's privilege
 split: the Agent account holds INSERT-only on ``entity_ciphertext``;
 audit-api holds no SELECT on ``entity_ciphertext`` at all; decrypt-svc is
 the only role that reads ciphertext.
@@ -14,12 +14,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 
 from openagent_audit.vault.hashchain import GENESIS_HASH, canonical_entry, entry_hash
-from openagent_audit.vault.models import (
-    AuditEntry,
-    EntityCiphertextRow,
-    RestoreRequest,
-    RestoreStatus,
-)
+from openagent_audit.vault.models import AuditEntry, EntityCiphertextRow
 
 # The audit_log columns every read below selects, in the order the rows are
 # mapped back into AuditEntry by _audit_entries().
@@ -27,44 +22,6 @@ _AUDIT_SELECT = (
     "SELECT seq, ts, actor, role, action, object_type, object_id, detail, "
     "prev_hash, entry_hash FROM audit_log"
 )
-
-# Free-text filter shared by the restore-request listing and counting queries.
-# Five placeholders, in the order the caller binds them.
-_RESTORE_LIKE_CLAUSE = (
-    "(object_id LIKE %s OR reason LIKE %s OR requested_by LIKE %s"
-    " OR approver LIKE %s OR id LIKE %s)"
-)
-
-# The restore_request columns every read below selects, in the order the rows
-# are mapped back into RestoreRequest by _restore_entry().
-_RESTORE_SELECT = (
-    "SELECT id, object_type, object_id, reason, requested_by, trace_id, session_id, "
-    "status, approver, decision_comment, created_at, decided_at, reveal_expires_at "
-    "FROM restore_request"
-)
-
-
-def _restore_filter(
-    query: str, status: RestoreStatus | None, q: str | None
-) -> tuple[str, list[object]]:
-    """Append the restore-request filters shared by listing and counting.
-
-    Both queries filter on the same columns in the same order, so they bind
-    their parameters identically.
-    """
-    params: list[object] = []
-    clauses: list[str] = []
-    if status is not None:
-        clauses.append("status = %s")
-        params.append(status.value)
-    if q:
-        clauses.append(_RESTORE_LIKE_CLAUSE)
-        like = f"%{q}%"
-        params += [like, like, like, like, like]
-    if clauses:
-        query += " WHERE " + " AND ".join(clauses)
-    return query, params
-
 
 def _audit_entries(rows) -> list[AuditEntry]:
     """Map audit_log rows (see _AUDIT_SELECT) into audit entries."""
@@ -77,16 +34,6 @@ def _audit_entries(rows) -> list[AuditEntry]:
         )
         for r in rows
     ]
-
-
-def _restore_entry(row) -> RestoreRequest:
-    """Map a restore_request row (see _RESTORE_SELECT) into a restore request."""
-    return RestoreRequest(
-        id=row[0], object_type=row[1], object_id=row[2], reason=row[3],
-        requested_by=row[4], trace_id=row[5], session_id=row[6],
-        status=RestoreStatus(row[7]), approver=row[8], decision_comment=row[9],
-        created_at=row[10], decided_at=row[11], reveal_expires_at=row[12],
-    )
 
 
 class PostgresAuditDatabase:
@@ -126,6 +73,7 @@ class PostgresAuditDatabase:
         while silently dropping every write, so a missing schema is treated as
         a startup error with an actionable message.
         """
+        # Provisioning still includes the legacy restore_request table for existing installations.
         required = ("entity_ciphertext", "audit_log", "restore_request", "otlp_entity_replay")
         with self._connect() as conn:
             rows = conn.execute(
@@ -396,76 +344,3 @@ class PostgresAuditDatabase:
         with self._connect() as conn:
             row = conn.execute("SELECT COALESCE(MAX(seq), 0) FROM audit_log").fetchone()
         return int(row[0])
-
-    # -- restore requests -------------------------------------------------------
-    def insert_restore_request(self, req: RestoreRequest) -> RestoreRequest:
-        with self._connect() as conn:
-            conn.execute(
-                "INSERT INTO restore_request (id, object_type, object_id, reason, requested_by, "
-                "trace_id, session_id, status, created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-                (req.id, req.object_type, req.object_id, req.reason, req.requested_by,
-                 req.trace_id, req.session_id, req.status.value, req.created_at),
-            )
-        return req
-
-    def update_restore_request(self, request_id: str, **fields) -> RestoreRequest | None:
-        sets, params = [], []
-        column_map = {
-            "status": "status",
-            "approver": "approver",
-            "decision_comment": "decision_comment",
-            "decided_at": "decided_at",
-            "reveal_expires_at": "reveal_expires_at",
-        }
-        for key, value in fields.items():
-            col = column_map.get(key)
-            if col is None:
-                raise KeyError(key)
-            if isinstance(value, RestoreStatus):
-                value = value.value
-            sets.append(f"{col} = %s")
-            params.append(value)
-        if not sets:
-            # nothing to update — do not emit invalid SQL ("UPDATE ... SET WHERE")
-            return self.get_restore_request(request_id)
-        params.append(request_id)
-        with self._connect() as conn:
-            conn.execute(
-                f"UPDATE restore_request SET {', '.join(sets)} WHERE id = %s", params
-            )
-        return self.get_restore_request(request_id)
-
-    def get_restore_request(self, request_id: str) -> RestoreRequest | None:
-        with self._connect() as conn:
-            row = conn.execute(
-                _RESTORE_SELECT + " WHERE id = %s",
-                (request_id,),
-            ).fetchone()
-        if row is None:
-            return None
-        return _restore_entry(row)
-
-    def list_restore_requests(
-        self,
-        status: RestoreStatus | None = None,
-        q: str | None = None,
-        limit: int | None = None,
-        offset: int = 0,
-    ) -> list[RestoreRequest]:
-        query = _RESTORE_SELECT
-        query, params = _restore_filter(query, status, q)
-        query += " ORDER BY created_at DESC"
-        if limit is not None:
-            query += " LIMIT %s OFFSET %s"
-            params += [limit, offset]
-        with self._connect() as conn:
-            rows = conn.execute(query, params).fetchall()
-        return [_restore_entry(r) for r in rows]
-
-    def count_restore_requests(
-        self, status: RestoreStatus | None = None, q: str | None = None
-    ) -> int:
-        query, params = _restore_filter("SELECT COUNT(*) FROM restore_request", status, q)
-        with self._connect() as conn:
-            (n,) = conn.execute(query, params).fetchone()
-        return int(n)
