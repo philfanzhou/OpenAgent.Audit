@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,7 @@ from openagent_audit.config import Settings, UserEntry
 from openagent_audit.crypto.envelope import DecryptionError
 from openagent_audit.crypto.keys import generate_keypair
 from openagent_audit.services.audit_api import build_container, create_audit_app
+from openagent_audit.tracing.trace_store import TraceRecord
 from tests.conftest import PASSPHRASE, seed_masked_conversation
 
 ENTITY_PREFIX = "⟦"
@@ -101,6 +103,23 @@ def test_user_sees_masked_sessions(api_client, seeded):
 
     assert resp.status_code == 200
     assert resp.json()["total"] >= 1
+
+
+@pytest.mark.parametrize("endpoint", ["/v1/traces", "/v1/sessions/s1"])
+@pytest.mark.parametrize(("timestamp", "expected"), [
+    (datetime(2026, 10, 20, 17, 30, tzinfo=UTC), "2026-10-21 01:30:00"),
+    (None, None),
+])
+def test_trace_timestamp_uses_display_zone_or_null(api_client, container, endpoint, timestamp, expected):
+    _login(api_client)
+    container.trace_store.upsert_trace(TraceRecord("t1", "s1", "u1", "bot", "chat", timestamp))
+
+    response = api_client.get(endpoint)
+
+    assert response.status_code == 200
+    (trace,) = response.json()["traces"]
+    assert trace["timestamp"] == expected
+    assert ("observations" in trace) == (endpoint == "/v1/sessions/s1")
 
 
 def test_masked_trace_contains_no_plaintext_or_ciphertext(api_client, container, seeded):

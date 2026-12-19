@@ -139,6 +139,11 @@ class TraceStore(Protocol):
     def list_sessions(self) -> list[dict]: ...
 
 
+def _trace_sort_key(trace: TraceRecord) -> tuple[bool, datetime | None]:
+    # Undated records come last, preserving their insertion order.
+    return trace.timestamp is None, trace.timestamp
+
+
 class LocalTraceStore:
     """In-memory trace store standing in for Langfuse in dev/tests."""
 
@@ -175,10 +180,10 @@ class LocalTraceStore:
         if user_id is not None:
             traces = [t for t in traces if t.user_id == user_id]
         if from_ts is not None:
-            traces = [t for t in traces if t.timestamp >= from_ts]
+            traces = [t for t in traces if t.timestamp is not None and t.timestamp >= from_ts]
         if to_ts is not None:
-            traces = [t for t in traces if t.timestamp < to_ts]
-        return sorted(traces, key=lambda t: t.timestamp)
+            traces = [t for t in traces if t.timestamp is not None and t.timestamp < to_ts]
+        return sorted(traces, key=_trace_sort_key)
 
     def delete_trace(self, trace_id: str) -> None:
         with self._lock:
@@ -189,7 +194,10 @@ class LocalTraceStore:
 
     def delete_older_than(self, cutoff: datetime) -> list[str]:
         with self._lock:
-            expired = [t.trace_id for t in self._traces.values() if t.timestamp < cutoff]
+            expired = [
+                t.trace_id for t in self._traces.values()
+                if t.timestamp is not None and t.timestamp < cutoff
+            ]
             for trace_id in expired:
                 del self._traces[trace_id]
         return expired
@@ -198,14 +206,15 @@ class LocalTraceStore:
         with self._lock:
             traces = list(self._traces.values())
         sessions: dict[str, dict] = {}
-        for t in sorted(traces, key=lambda t: t.timestamp):
+        for t in sorted(traces, key=_trace_sort_key):
             entry = sessions.setdefault(
                 t.session_id,
                 {"session_id": t.session_id, "user_id": t.user_id, "trace_count": 0,
                  "first_ts": t.timestamp, "last_ts": t.timestamp, "agent_tags": set()},
             )
             entry["trace_count"] += 1
-            entry["last_ts"] = max(entry["last_ts"], t.timestamp)
+            if t.timestamp is not None:
+                entry["last_ts"] = t.timestamp
             # Same display rule as the Langfuse path: strip the "agent:" prefix.
             entry["agent_tags"].add(t.agent_tag.removeprefix("agent:"))
         return [_session_row(s, s["trace_count"]) for s in sessions.values()]
