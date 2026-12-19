@@ -423,3 +423,49 @@ def test_backdated_entry_is_still_archived(db, tmp_path):
         trace_retention_days=90, audit_archive_after_days=30, clock=lambda: NOW,
     )
     assert second.run()["audit_entries_archived"] == 1
+
+
+@pytest.mark.parametrize("before_query", [False, True])
+@pytest.mark.parametrize("incremental", [False, True])
+@pytest.mark.parametrize("existing", [False, True])
+def test_archive_does_not_skip_entries_appended_during_scan(
+    db, tmp_path, monkeypatch, incremental, existing, before_query
+):
+    from openagent_audit.services.audit_log_service import AuditLogService
+
+    audit = AuditLogService(db)
+    store = LocalObjectStore(tmp_path / "archive")
+    job = RetentionJob(trace_store=None, db=db, audit=audit, object_store=store, clock=lambda: NOW)
+
+    def append_old(action):
+        audit.append(actor="a", role="auditor", action=action, object_type="session",
+                     object_id="o", ts=NOW - timedelta(days=40))
+
+    if incremental:
+        assert job.run()["audit_entries_archived"] == 0
+    if existing:
+        append_old("EXISTING")
+
+    query = "list_audit_pending_archive" if incremental else "list_audit_older_than"
+    original = getattr(db, query)
+
+    def scan(*args):
+        if before_query:
+            append_old("LATE")
+        rows = original(*args)
+        if not before_query:
+            append_old("LATE")
+        return rows
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, query, scan)
+        assert job.run()["audit_entries_archived"] == int(existing)
+
+    assert job.run()["audit_entries_archived"] == 1
+    assert job.run()["audit_entries_archived"] == 0
+    actions = [
+        json.loads(line)["action"]
+        for manifest in (tmp_path / "archive").rglob("*.jsonl")
+        for line in manifest.read_text(encoding="utf-8").splitlines()
+    ]
+    assert sorted(actions) == (["EXISTING", "LATE"] if existing else ["LATE"])

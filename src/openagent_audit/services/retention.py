@@ -27,10 +27,10 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Protocol
 
-from openagent_audit.vault.models import _audit_entry_row
+from openagent_audit.vault.models import AuditEntry, _audit_entry_row
 
 _WATERMARK_KEY = "_watermark.json"
-# Archive bookkeeping: (cutoff of the last completed run, max seq seen then).
+# Archive bookkeeping: (cutoff of the last completed run, max seq before reading entries).
 # An entry is already archived iff ts < cutoff and seq <= max_seq — every
 # run archives *all* entries that are due, a later insert always gets a
 # higher seq, and a backdated insert is covered by the seq half. Replacing
@@ -46,7 +46,9 @@ DEFAULT_ARCHIVE_RETENTION_DAYS = 3650
 
 
 class TraceStoreLike(Protocol):
-    def delete_older_than(self, cutoff: datetime) -> list[str]: ...
+    def expired_trace_ids(self, cutoff: datetime) -> list[str]: ...
+
+    def delete_trace(self, trace_id: str) -> None: ...
 
 
 class RetentionJob:
@@ -61,7 +63,6 @@ class RetentionJob:
         audit_archive_after_days: int = 30,
         clock=None,
         archive_retention_days: int = DEFAULT_ARCHIVE_RETENTION_DAYS,
-        max_passes: int = 100,
     ) -> None:
         self._traces = trace_store
         self._db = db
@@ -71,7 +72,6 @@ class RetentionJob:
         self._archive_days = audit_archive_after_days
         self._clock = clock  # returns tz-aware datetime
         self._archive_retention_days = archive_retention_days
-        self._max_passes = max_passes
 
     def _now(self):
         if self._clock is not None:
@@ -122,11 +122,7 @@ class RetentionJob:
                 except Exception:
                     failures.append({"side": "vault", "entity_id": entity_id})
 
-        # --- audit-log archiving ------------------------------------------
-        archived = 0
-        archive_pending = 0
-        if self._store is not None:
-            archived, archive_pending = self._archive(now)
+        archived = self._archive(now) if self._store is not None else 0
 
         summary = {
             "traces_deleted": traces_deleted,
@@ -134,12 +130,13 @@ class RetentionJob:
             "audit_entries_archived": archived,
             # Explicit status so alerting can distinguish "nothing to do" from
             # "we could not finish" — previously both looked like success.
-            "status": "ok" if (not failures and archive_pending == 0) else "partial",
+            "status": "partial" if failures else "ok",
             "incomplete": {
                 "trace_deletion": any(f["side"] == "trace" for f in failures),
                 "vault_deletion": any(f["side"] == "vault" for f in failures),
                 "failures": failures,
-                "archive_backlog": archive_pending,
+                # An archive failure raises before a summary can be returned.
+                "archive_backlog": 0,
             },
         }
         self._audit.append(
@@ -149,23 +146,19 @@ class RetentionJob:
         )
         return summary
 
-    def _archive(self, now) -> tuple[int, int]:
+    def _archive(self, now: datetime) -> int:
         """Archive every due entry, then advance the bounded archive state.
 
-        ``seq`` and ``ts`` need not be monotonic, so "archived" cannot be a
-        single seq watermark. Instead the state records the cutoff of the
-        last completed run and the max seq at that time: every entry with
-        ``ts < state.cutoff`` existing then was archived by that run, and a
-        later (possibly backdated) insert has ``seq > state.max_seq``. The
-        due window is therefore a bounded query, not a rescan of the whole
-        append-only history.
+        The cutoff handles entries that age into the window. The sequence
+        bound catches later inserts with backdated timestamps. Capture it
+        before reading rows so an append during upload cannot be skipped.
         """
         archive_cutoff = now - timedelta(days=self._archive_days)
-
+        upper_seq = self._db.max_audit_seq()
         state = self._read_archive_state()
         if state is not None:
-            since, max_seq = state
-            due = self._db.list_audit_pending_archive(archive_cutoff, since, max_seq)
+            since, previous_seq = state
+            due = self._db.list_audit_pending_archive(archive_cutoff, since, previous_seq)
         else:
             # No state yet: either a fresh deployment, or one migrating from
             # the legacy archived-seq set. Entries the legacy set already
@@ -175,12 +168,14 @@ class RetentionJob:
             all_old = self._db.list_audit_older_than(archive_cutoff)
             due = [e for e in all_old if e.seq not in legacy]
 
-        if not due:
-            # Nothing pending: still advance the window so the due query
-            # stays bounded and old rows stop being reconsidered.
-            self._commit_archive_state(archive_cutoff)
-            return 0, 0
+        # An insert between the two reads belongs to the next run.
+        due = [entry for entry in due if entry.seq <= upper_seq]
+        if due:
+            self._write_manifest(now, due)
+        self._commit_archive_state(archive_cutoff, upper_seq)
+        return len(due)
 
+    def _write_manifest(self, now: datetime, due: list[AuditEntry]) -> None:
         due.sort(key=lambda e: e.seq)
         lines = "\n".join(
             json.dumps(
@@ -201,8 +196,6 @@ class RetentionJob:
 
         # Advance to the highest archived seq for observability only.
         self._write_watermark(due[-1].seq)
-        self._commit_archive_state(archive_cutoff)
-        return len(due), 0
 
     def _write_json(self, key: str, payload) -> None:
         """Store ``payload`` as a UTF-8 JSON object under ``key``."""
@@ -212,13 +205,13 @@ class RetentionJob:
         """Load the UTF-8 JSON object stored under ``key``."""
         return json.loads(self._store.get(key).decode("utf-8"))
 
-    def _commit_archive_state(self, archive_cutoff: datetime) -> None:
+    def _commit_archive_state(self, archive_cutoff: datetime, upper_seq: int) -> None:
         """Record the completed run; only called after the manifest write
         succeeded, so a failure here at worst re-archives the same entries
         on the retry (the archive target is write-once)."""
         self._write_json(
             _ARCHIVE_STATE_KEY,
-            {"cutoff": archive_cutoff.isoformat(), "max_seq": self._db.max_audit_seq()},
+            {"cutoff": archive_cutoff.isoformat(), "max_seq": upper_seq},
         )
         # Legacy per-seq set is subsumed by the state now.
         try:
