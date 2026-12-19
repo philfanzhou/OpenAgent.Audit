@@ -18,7 +18,7 @@ import httpx
 
 
 class DecryptGateway(Protocol):
-    """One-entity decryption, scoped to a single object per call."""
+    """Decrypt one entity or attachment on behalf of an administrator."""
 
     def decrypt_entity(self, entity_id: str, *, actor: str, session_user: str) -> bytes: ...
 
@@ -86,9 +86,8 @@ class HttpDecryptService:
 class InProcessDecryptService:
     """Dev/test variant: decrypts directly from the vault in this process."""
 
-    def __init__(self, *, cipher, key_provider, vault, object_store=None, audit=None) -> None:
+    def __init__(self, *, cipher, vault, object_store=None, audit=None) -> None:
         self._cipher = cipher
-        self._provider = key_provider
         self._vault = vault
         self._store = object_store
         self._audit = audit

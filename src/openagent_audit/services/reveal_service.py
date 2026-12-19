@@ -23,6 +23,7 @@ import base64
 from dataclasses import dataclass
 
 from openagent_audit.media.objectstore import validate_key
+from openagent_audit.services.decrypt_client import DecryptGateway
 
 
 class RevealError(Exception):
@@ -39,11 +40,6 @@ def _invalid_key_error() -> RevealError:
     return RevealError("invalid_key", "附件对象键无效。", 400)
 
 
-def _media_not_found_error() -> RevealError:
-    """Build the one error raised when an attachment cannot be found."""
-    return RevealError("not_found", "附件不存在或已被清理。", 404)
-
-
 @dataclass(frozen=True)
 class RevealResult:
     object_id: str
@@ -52,9 +48,11 @@ class RevealResult:
 
 
 class RevealService:
-    """Decrypts single entities on behalf of an authenticated administrator."""
+    """Reveals one entity or attachment for an authenticated administrator."""
 
-    def __init__(self, *, decrypt, vault, audit, media_bucket: str = "agent-media") -> None:
+    def __init__(
+        self, *, decrypt: DecryptGateway, vault, audit, media_bucket: str = "agent-media"
+    ) -> None:
         self._decrypt = decrypt
         self._vault = vault
         self._audit = audit
@@ -150,26 +148,13 @@ class RevealService:
         the full reference URL the marker carries (``s3://agent-media/…``);
         the console sends the latter verbatim.
         """
-        if not isinstance(object_key, str):
-            raise _invalid_key_error()
-        object_key = self._normalise_media_key(object_key)
-        if not object_key.startswith(self.MEDIA_KEY_PREFIX):
-            raise _invalid_key_error()
-        try:
-            validate_key(object_key)
-        except ValueError:
-            raise _invalid_key_error() from None
-        if len(object_key) > 512:
-            raise _invalid_key_error()
-
+        object_key = self._validated_media_key(object_key)
         try:
             return self._decrypt.decrypt_media(
                 object_key, actor=actor, session_user=session_user
             )
-        except KeyError:
-            raise _media_not_found_error() from None
-        except FileNotFoundError:
-            raise _media_not_found_error() from None
+        except (KeyError, FileNotFoundError):
+            raise RevealError("not_found", "附件不存在或已被清理。", 404) from None
         except RevealError:
             raise
         except Exception as exc:
@@ -177,15 +162,19 @@ class RevealService:
                 "decrypt_failed", "附件解密失败（密文损坏或密钥不匹配）。", 422
             ) from exc
 
-    def _normalise_media_key(self, key: str) -> str:
-        """Accept the marker's full ``s3://<bucket>/<key>`` reference form.
-
-        The console passes the URL from the ⟦MEDIA#…⟧ marker verbatim; the
-        vault only ever knows the bare object key.
-        """
-        prefix = f"s3://{self._media_bucket}/"
-        if key.startswith(prefix):
-            return key[len(prefix):]
+    def _validated_media_key(self, key: str) -> str:
+        """Validate a bare object key or an S3 marker for the configured bucket."""
+        if not isinstance(key, str):
+            raise _invalid_key_error()
+        key = key.removeprefix(f"s3://{self._media_bucket}/")
+        if not key.startswith(self.MEDIA_KEY_PREFIX):
+            raise _invalid_key_error()
+        try:
+            validate_key(key)
+        except ValueError:
+            raise _invalid_key_error() from None
+        if len(key) > 512:
+            raise _invalid_key_error()
         return key
 
     # -- helpers ------------------------------------------------------------
