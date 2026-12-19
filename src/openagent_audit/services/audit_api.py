@@ -45,7 +45,6 @@ from starlette.middleware.gzip import GZipMiddleware
 from openagent_audit.bootstrap import (
     build_cipher,
     build_db,
-    build_key_provider,
     build_loki,
     build_object_store,
 )
@@ -158,11 +157,8 @@ def build_container(settings: Settings) -> AppContainer:
             settings.decrypt_svc_url, settings.service_token, tls=httpx_tls_kwargs(settings)
         )
     else:
-        key_provider = build_key_provider(settings)
-        cipher = build_cipher(settings, key_provider)
         decrypt = InProcessDecryptService(
-            cipher=cipher,
-            key_provider=key_provider,
+            cipher=build_cipher(settings),
             vault=db,
             object_store=object_store,
             audit=audit,
