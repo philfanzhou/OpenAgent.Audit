@@ -139,14 +139,16 @@ class TestSessionIndexCache:
         store = _store(mock)
 
         first = store.list_sessions()
+        first[0]["agent_tags"].append("cold")
         first.clear()
         first_mutation = store.list_sessions()
-        first_mutation[0]["agent_tags"].append("injected")  # agent_tags list is shared
+        first_mutation[0]["agent_tags"].append("injected")
         first_mutation[0]["last_ts"] = "clobbered"
 
         again = store.list_sessions()
         assert len(again) == 2
         assert again[0]["last_ts"] != "clobbered"
+        assert again[0]["agent_tags"] == ["cs-bot"]
 
     def test_expired_index_is_served_stale_and_refreshed_in_background(self):
         gate = threading.Event()

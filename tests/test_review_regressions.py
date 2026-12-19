@@ -279,6 +279,32 @@ class TestIndexTruncation:
         assert len(rows) == 200
         assert store.sessions_index_truncated is True
 
+    def test_incremental_success_cannot_complete_a_truncated_full_index(self):
+        mock = _Langfuse([_obs(i, f"s{i}", self.OLD) for i in range(101)])
+        store = self._store(mock)
+        assert len(store.list_sessions(max_pages=1)) == 100
+        assert store.sessions_index_truncated
+
+        mock.rows.append(_obs(101, "new", self.NEW))
+        self._expire(store)
+        rows = store._refresh_sessions(1, wait=True)
+        assert len(rows) == 101
+        assert "fromStartTime" in mock.requests[-1]
+        assert store.sessions_index_truncated
+
+        store._index_full_at -= 901
+        self._expire(store)
+        rows = store._refresh_sessions(2, wait=True)
+        assert len(rows) == 102
+        assert not store.sessions_index_truncated
+
+    def test_invalidating_a_partial_index_also_clears_its_status(self):
+        store = self._store(_Langfuse([_obs(i, f"s{i}", self.OLD) for i in range(101)]))
+        store.list_sessions(max_pages=1)
+        assert store.sessions_index_truncated
+        store.invalidate_sessions_cache()
+        assert not store.sessions_index_truncated
+
     def test_untruncated_crawl_is_not_flagged(self):
         store = self._store(_Langfuse([_obs(1, "s1", self.OLD)]))
         store.list_sessions()

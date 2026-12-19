@@ -211,12 +211,6 @@ class LocalTraceStore:
         return [_session_row(s, s["trace_count"]) for s in sessions.values()]
 
 
-def _parse_obs_time(raw_ts) -> datetime | None:
-    if not raw_ts:
-        return None
-    return _parse_iso(raw_ts)
-
-
 def _new_session_entry(sid: str, user_id: str) -> dict:
     return {
         "session_id": sid, "user_id": user_id,
@@ -244,15 +238,13 @@ def _fold_observations(index: dict[str, dict], observations: list[dict]) -> None
         tid = obs.get("traceId")
         if tid:
             entry["trace_ids"].add(str(tid))
-        parsed = _parse_obs_time(obs.get("startTime"))
+        parsed = _parse_timestamp(obs.get("startTime"))
         if parsed is not None:
             entry["first_ts"] = min(entry["first_ts"] or parsed, parsed)
             entry["last_ts"] = max(entry["last_ts"] or parsed, parsed)
         tags = obs.get("tags") or []
         if isinstance(tags, str):
             tags = [tags]
-        # 与 _trace_from_dict 一致：剥掉网关打的 "agent:" 前缀，
-        # 会话列表显示干净的 agent 标识。
         entry["agent_tags"].update(
             t.removeprefix("agent:")
             for t in tags if isinstance(t, str)
@@ -289,6 +281,11 @@ def _session_row(entry: dict, trace_count: int) -> dict:
 
 def _index_rows(index: dict[str, dict]) -> list[dict]:
     return [_session_row(s, len(s["trace_ids"])) for s in index.values()]
+
+
+def _copy_session_rows(rows: list[dict]) -> list[dict]:
+    """Isolate callers from the cached rows and their mutable tag lists."""
+    return [{**row, "agent_tags": row["agent_tags"].copy()} for row in rows]
 
 
 class LangfuseTraceStore:
@@ -367,7 +364,7 @@ class LangfuseTraceStore:
         # ... and the UTC instant the next incremental crawl starts from.
         self._index_watermark: datetime | None = None
         self._index_truncated = False
-        self._last_crawl_truncated = False
+        self._full_crawl_truncated = False
         # monotonic instant before which no refresh is retried after a failed
         # one, so a dead Langfuse cannot make every request wait on a crawl.
         self._retry_not_before = 0.0
@@ -627,19 +624,19 @@ class LangfuseTraceStore:
             age = None if self._sessions_cache_at is None else now - self._sessions_cache_at
         if cached is not None and age is not None:
             if age < self._sessions_cache_ttl:
-                return [dict(s) for s in cached]
+                return _copy_session_rows(cached)
             if age < self._sessions_cache_max_stale:
                 # 过期但还能用：后台刷新，当前请求拿旧数据立即返回。
                 self._start_background_refresh(max_pages)
-                return [dict(s) for s in cached]
+                return _copy_session_rows(cached)
             if now < self._retry_not_before:
                 # A refresh just failed moments ago and Langfuse is still
                 # down: keep serving the last index instead of making every
                 # request queue on the same failing crawl.
-                return [dict(s) for s in cached]
+                return _copy_session_rows(cached)
         refreshed = self._refresh_sessions(max_pages, wait=True)
         assert refreshed is not None  # wait=True 总是返回索引
-        return [dict(s) for s in refreshed]
+        return _copy_session_rows(refreshed)
 
     def invalidate_sessions_cache(self) -> None:
         """Drop the cached session index so the next ``list_sessions`` re-reads
@@ -652,6 +649,8 @@ class LangfuseTraceStore:
             self._session_index = None
             self._index_full_at = None
             self._index_watermark = None
+            self._full_crawl_truncated = False
+            self._index_truncated = False
 
     def _start_background_refresh(self, max_pages: int) -> None:
         """Refresh the session index off the request thread. Never raises:
@@ -671,8 +670,8 @@ class LangfuseTraceStore:
         base_index: dict[str, dict] | None,
         watermark: datetime | None,
         max_pages: int,
-    ) -> tuple[dict[str, dict], datetime]:
-        """Crawl Langfuse and return ``(session_index, next_watermark)``.
+    ) -> tuple[dict[str, dict], datetime, bool]:
+        """Return the session index, next watermark and whether this crawl was truncated.
 
         ``full=True`` reads every observation; otherwise only rows with
         ``startTime >= watermark`` are read and folded into a copy of
@@ -683,35 +682,25 @@ class LangfuseTraceStore:
         """
         crawl_started_wall = self._wall_clock()
         stats: dict = {}
-        if not full and watermark is not None and base_index is not None:
-            observations = self._v2_fetch_observations(
-                from_ts=watermark,
-                fields=self._V2_FIELDS_LIST,
-                page_size=100, max_pages=max_pages, stats=stats,
-            )
-            index = _copy_session_index(base_index)
-            _fold_observations(index, observations)
+        incremental = not full and watermark is not None and base_index is not None
+        observations = self._v2_fetch_observations(
+            from_ts=watermark if incremental else None,
+            fields=self._V2_FIELDS_LIST,
+            page_size=100, max_pages=max_pages, stats=stats,
+        )
+        index = _copy_session_index(base_index) if incremental else {}
+        _fold_observations(index, observations)
+        truncated = bool(stats.get("truncated"))
+        if incremental:
             logger.debug(
                 "langfuse session index incremental refresh: %d new observations, %d sessions",
                 len(observations), len(index),
             )
-            if stats.get("truncated"):
-                # Rows were left unread, so advancing the watermark would skip
-                # them forever: keep it and let the next crawl read them.
-                self._last_crawl_truncated = True
-                return index, watermark
-        else:
-            observations = self._v2_fetch_observations(
-                fields=self._V2_FIELDS_LIST,
-                page_size=100, max_pages=max_pages, stats=stats,
-            )
-            index = {}
-            _fold_observations(index, observations)
-        next_watermark = (
-            datetime.fromtimestamp(crawl_started_wall, UTC) - self._incremental_lag
-        )
-        self._last_crawl_truncated = bool(stats.get("truncated"))
-        return index, next_watermark
+            if truncated:
+                # Retry this window so rows beyond the page limit are not skipped.
+                return index, watermark, True
+        next_watermark = datetime.fromtimestamp(crawl_started_wall, UTC) - self._incremental_lag
+        return index, next_watermark, truncated
 
     @property
     def sessions_index_truncated(self) -> bool:
@@ -742,7 +731,7 @@ class LangfuseTraceStore:
                     self._session_index, self._index_full_at, self._index_watermark,
                 )
             if cached is not None and age is not None and age < self._sessions_cache_ttl:
-                return [dict(s) for s in cached]
+                return cached
             # Incremental unless there is nothing to continue from, or the
             # index is old enough that it is due for a full rebuild anyway.
             full = (
@@ -751,7 +740,7 @@ class LangfuseTraceStore:
                 or full_at is None
                 or (now - full_at) >= self._full_rebuild_seconds
             )
-            new_index, new_watermark = self._build_index(
+            new_index, new_watermark, truncated = self._build_index(
                 full=full, base_index=index, watermark=watermark, max_pages=max_pages
             )
             sessions = _index_rows(new_index)
@@ -759,8 +748,11 @@ class LangfuseTraceStore:
                 if generation == self._sessions_cache_generation:
                     self._session_index = new_index
                     self._index_watermark = new_watermark
-                    self._index_full_at = time.monotonic() if full else full_at
-                    self._index_truncated = self._last_crawl_truncated
+                    if full:
+                        self._index_full_at = time.monotonic()
+                        self._full_crawl_truncated = truncated
+                    # A successful incremental fetch cannot fill gaps before its watermark.
+                    self._index_truncated = self._full_crawl_truncated or truncated
                     self._sessions_cache = sessions
                     self._sessions_cache_at = time.monotonic()
             return sessions
