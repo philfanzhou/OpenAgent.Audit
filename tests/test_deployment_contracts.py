@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import pathlib
 import re
+import shlex
 
 import pytest
 import yaml
@@ -153,6 +154,16 @@ def test_promtail_selects_the_openagent_app_services():
     # The audit stack itself must not be scraped into the alerting copy.
     assert not re.search(pattern, "audit-api")
     assert not re.search(pattern, "loki")
+
+
+def test_gateway_closes_connections_between_otlp_batches():
+    """Avoid reusing a connection at Uvicorn's five-second idle timeout."""
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    command = compose["services"]["masking-gateway"]["command"]
+    argv = shlex.split(command) if isinstance(command, str) else command
+    assert ("--header", "connection:close") in [
+        (flag, value.lower()) for flag, value in zip(argv, argv[1:])
+    ]
 
 
 def test_compose_gateway_requires_auth_and_joins_the_app_network():
