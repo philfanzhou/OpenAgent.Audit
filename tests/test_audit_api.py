@@ -264,6 +264,29 @@ def test_admin_reveal_returns_plaintext(api_client, container, seeded):
     assert resp.json()["plaintext"] == "13812345678"
 
 
+def test_legacy_approval_neither_authorizes_reveal_nor_changes_on_admin_access(
+    api_client, container, seeded
+):
+    entity_id = seeded["entity_ids"][0]
+    with container.db._connect() as conn:
+        conn.execute(
+            "INSERT INTO restore_request "
+            "(id, object_type, object_id, reason, requested_by, status, created_at) "
+            "VALUES ('old', 'entity', ?, 'legacy', 'alice', 'approved', ?)",
+            (entity_id, datetime.now(UTC).isoformat()),
+        )
+    container.db.init_schema()
+
+    _login(api_client)
+    assert api_client.post(f"/v1/reveal/{entity_id}").status_code == 403
+    _admin(api_client)
+    assert api_client.post(f"/v1/reveal/{entity_id}").status_code == 200
+
+    with container.db._connect() as conn:
+        rows = conn.execute("SELECT id, status FROM restore_request").fetchall()
+    assert [tuple(row) for row in rows] == [("old", "approved")]
+
+
 def test_reveal_is_recorded_before_returning_plaintext(api_client, container, seeded):
     _login(api_client)
     _admin(api_client)

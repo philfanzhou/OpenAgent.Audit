@@ -1,9 +1,8 @@
 """Flagship end-to-end: one conversation through the whole plane.
 
 User message with PII + a photo -> Agent encrypts media & records the trace ->
-export hook masks text and seals entities into the vault -> auditor browses
-only masks -> compliance lead restores a single record after four-eyes
-approval -> every step lands in the hash-chained audit log with a Loki copy.
+export hook masks text and seals entities into the vault -> user sees masks ->
+administrator signs in and reveals a single value with an audit trail.
 """
 
 from __future__ import annotations

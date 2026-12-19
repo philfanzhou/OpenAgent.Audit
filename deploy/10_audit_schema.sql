@@ -9,7 +9,7 @@
 --
 --   audit_owner      schema owner, runs this file + migrations   AUDIT_OWNER_PASSWORD
 --   agent_writer     INSERT-only on entity_ciphertext            AUDIT_AGENT_WRITER_PASSWORD
---   audit_api        restore requests RW + audit log append/read  AUDIT_API_PASSWORD
+--   audit_api        legacy requests RW + audit log append/read   AUDIT_API_PASSWORD
 --                    NO access to ciphertext whatsoever (the structural
 --                    no-bypass property)
 --   decrypt_svc      the ONLY role that reads ciphertext          AUDIT_DECRYPT_PASSWORD
@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 -- append-only enforcement: no UPDATE/DELETE grants exist for any app role.
 
+-- Retained for compatibility. Administrator reveals use audit_log directly.
 CREATE TABLE IF NOT EXISTS restore_request (
     id                TEXT PRIMARY KEY,
     object_type       TEXT NOT NULL,
@@ -100,7 +101,7 @@ END
 $$;
 
 -- Passwords come from psql variables so no credential is committed here.
--- deploy/init_db.sh passes them via `psql -v api_password=... -v ...`.
+-- deploy/init_db.sh passes them via `psql -v audit_api_password=... -v ...`.
 \set ON_ERROR_STOP on
 ALTER ROLE agent_writer    PASSWORD :'agent_writer_password';
 ALTER ROLE audit_api       PASSWORD :'audit_api_password';
@@ -118,14 +119,13 @@ GRANT USAGE ON SCHEMA public TO agent_writer, audit_api, decrypt_svc, audit_rete
 GRANT INSERT ON entity_ciphertext TO agent_writer;
 GRANT INSERT, SELECT ON otlp_entity_replay TO agent_writer;
 
--- audit-api: restore workflow + audit appends; reads the audit log for the
--- audit-web pages; still no UPDATE/DELETE on audit_log (append-only) and
--- explicitly no ciphertext access at all.
+-- audit-api can read and append audit entries. The legacy table grant remains
+-- for compatibility. The role has no access to ciphertext.
 GRANT SELECT, INSERT, UPDATE ON restore_request TO audit_api;
 GRANT INSERT, SELECT ON audit_log TO audit_api;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO audit_api;
 
--- decrypt-svc: the only ciphertext reader; verifies restore requests itself.
+-- decrypt-svc retains its legacy table grant. Old approvals do not authorize reveals.
 GRANT SELECT ON entity_ciphertext TO decrypt_svc;
 GRANT SELECT ON restore_request TO decrypt_svc;
 -- Audit-log hash chain: appending requires reading the previous link

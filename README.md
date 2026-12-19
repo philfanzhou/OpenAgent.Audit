@@ -11,7 +11,7 @@ The audit and observability data plane for OpenAgent: records user request detai
 - **Two roles, one console**: every identity the OpenAgent platform vouches for signs in as an ordinary `user` and sees masked conversations. Inside that session an administrator can step up with the admin credentials; masked values then become clickable, and clicking one decrypts that single value. Only the decrypt service ever holds the private key
 - **Display-time masking (Mode B)**: at ingestion, each sensitive entity detected by Presidio becomes an `entity ID + mask` in the trace; its AES-256-GCM ciphertext (data key wrapped with a public key) goes to a separate vault table. Audit views render the stored masks without decrypting
 - **Every reveal is recorded first**: the audit entry is written before the plaintext is returned, so an unlogged reveal is impossible; the append-only hash chain makes later edits and deletions detectable
-- **Multimodal media**: images and files are encrypted on the Agent with the same public key and uploaded directly to S3-compatible object storage (SeaweedFS / MinIO, SSE-KMS); traces store only `s3://` key + sha256 references, and viewing an original follows the same approval flow
+- **Multimodal media**: images and files are encrypted on the Agent with the same public key and uploaded directly to S3-compatible object storage (SeaweedFS / MinIO, SSE-KMS); traces store only `s3://` key + sha256 references, and viewing an original requires administrator step-up and records a decryption event
 - **Audit log**: sign-ins, administrative step-ups, browsing and every decryption go to an append-only, hash-chained audit log table, archived to an Object Lock bucket; Loki receives only a copy for real-time alerting
 - **Storage boundary**: conversation business storage (session restore / continuation, backed by the business's own online store such as Postgres) is separate from this audit store; the two correlate by conversation id. This repo is not a business data source.
 
@@ -19,7 +19,10 @@ Loki carries only regular service logs (errors, metadata) and the alerting copy 
 
 ## Roles and the administrator policy
 
-The audit console is an internal IT tool, so it has exactly two roles.
+The audit console has two roles. Administrator step-up replaced the old restore-request workflow.
+The database retains the legacy `restore_request` table and its rows for compatibility.
+The Python vault no longer exposes restore-request models or CRUD methods. Historical
+audit events remain searchable.
 
 | Role | How you get it | What you can do |
 |---|---|---|
@@ -209,20 +212,27 @@ installs it.
 ### Tests
 
 ```bash
-python -m pytest tests -q          # 198 tests pass (3 Postgres integration tests skip without a container)
+python -m pytest tests -q          # optional integrations skip when unavailable
 python scripts/smoke_e2e.py        # boots both services under real uvicorn, exercises audit-api -> decrypt-svc over HTTP
 python scripts/smoke_gateway_otlp.py  # boots the gateway + a fake Langfuse, drives real protobuf/gRPC/JSON exports
 ```
 
 The Postgres integration tests (`tests/test_postgres_integration.py`) auto-skip
-unless a disposable container is reachable:
+unless Postgres is reachable. Use a disposable database only. The fixture
+truncates test tables. The credentials below match the local tests.
 
 ```bash
 docker run -d --name openagent-audit-pg-test \
   -e POSTGRES_USER=audit_owner -e POSTGRES_PASSWORD=testpw \
-  -e POSTGRES_DB=openagent_audit -p 15432:5432 \
-  -v "$(pwd)/deploy/10_audit_schema.sql:/docker-entrypoint-initdb.d/10_audit_schema.sql:ro" \
+  -e POSTGRES_DB=openagent_audit -p 127.0.0.1:15432:5432 \
   postgres:17
+
+# Once the server is ready, provision the schema and test roles.
+docker exec -i openagent-audit-pg-test psql -U audit_owner -d openagent_audit \
+  -v ON_ERROR_STOP=1 -v agent_writer_password=change-me-agent \
+  -v audit_api_password=change-me-api -v decrypt_svc_password=change-me-decrypt \
+  -v audit_retention_password=change-me-retention < deploy/10_audit_schema.sql
+python -m pytest tests/test_postgres_integration.py -q
 ```
 
 They verify the deployment privilege split live: the Agent role is
