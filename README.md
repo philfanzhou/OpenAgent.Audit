@@ -190,10 +190,16 @@ set AUDIT_PRIVATE_KEY_PASSPHRASE=...
 set AUDIT_PUBLIC_KEY_PATH=keys/audit_public_key.pem
 uvicorn openagent_audit.services.audit_api:create_app --factory --port 8100   # audit-api + audit-web
 uvicorn openagent_audit.services.decrypt_app:app --port 8101                  # decrypt-svc
-uvicorn openagent_audit.gateway.app:create_app --factory --port 8102          # masking gateway (OpenAgent .NET ingest)
+uvicorn openagent_audit.gateway.app:create_app --factory --port 8102 --header Connection:close  # masking gateway (OpenAgent .NET ingest)
 ```
 
 Open `http://localhost:8100/ui/login` and sign in with a token from `AUDIT_USERS`.
+
+The gateway closes each HTTP/1.1 response explicitly. The .NET OTLP exporter
+normally sends batches every five seconds, which can coincide with Uvicorn
+closing an idle connection. A fresh connection for each batch avoids losing
+a POST during that race. Keep the header in custom Compose commands. This
+setting does not buffer batches during an outage.
 
 The masking gateway accepts OTLP over `http/protobuf` (ASP.NET Core's default),
 `http/json` and gRPC framing, and forwards masked OTLP/JSON to Langfuse. The

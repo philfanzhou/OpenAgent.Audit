@@ -195,7 +195,7 @@ services:
     ports: ["8102:8102"]
     command: >
       uvicorn openagent_audit.gateway.app:create_app
-      --host 0.0.0.0 --port 8102
+      --factory --host 0.0.0.0 --port 8102 --header Connection:close
     environment:
       AUDIT_DB_URL: postgresql://agent_writer:${AUDIT_AGENT_WRITER_PASSWORD:?}@audit-db:5432/openagent_audit
       AUDIT_PUBLIC_KEY_PATH: /keys/audit_public_key.pem
