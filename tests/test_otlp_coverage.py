@@ -58,6 +58,26 @@ def _text(payload) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
+def test_batch_counts_only_valid_spans_across_scopes(pipeline):
+    payload = _payload(_span())
+    scopes = payload["resourceSpans"][0]["scopeSpans"]
+    scopes.extend([
+        {"scope": {}, "spans": None},
+        {"spans": [None, "invalid", _span(spanId="2" * 16)]},
+    ])
+    counts = []
+    process_otlp_payload(
+        payload,
+        pipeline=pipeline,
+        content_prefixes=("gen_ai.",),
+        session_attrs=(),
+        user_attrs=(),
+        agent_attrs=(),
+        on_batch_masked=counts.append,
+    )
+    assert counts == [2]
+
+
 class TestAttributeMasking:
     def test_prefixed_attribute_is_masked(self, pipeline):
         payload = _payload(_span(attributes=[
@@ -106,6 +126,19 @@ class TestStatusMasking:
 
 
 class TestEventMasking:
+    def test_event_preserves_ids_and_masks_nested_content(self, pipeline):
+        attrs = [
+            {"key": "openagent.user_id", "value": {"stringValue": PHONE}},
+            {"key": "openagent.content", "value": {"arrayValue": {
+                "values": [{"stringValue": PHONE2}],
+            }}},
+        ]
+        payload = _payload(_span(events=[None, {"attributes": attrs}]))
+        _run(payload, pipeline, prefixes=("openagent.",))
+        assert attrs[0]["value"]["stringValue"] == PHONE
+        assert PHONE2 not in _text(payload)
+        assert "⟦PHONE_NUMBER#" in _text(attrs[1])
+
     def test_event_name_with_pii_is_masked(self, pipeline):
         payload = _payload(_span(events=[
             {"name": f"event {PHONE}", "timeUnixNano": "1", "attributes": []},
