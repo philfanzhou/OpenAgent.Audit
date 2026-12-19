@@ -24,7 +24,7 @@ import os
 import re
 import secrets
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 from urllib.parse import quote, unquote
 
@@ -81,7 +81,7 @@ from openagent_audit.services.sso import (
 from openagent_audit.timezone_display import resolve_timezone, to_display, zone_label
 from openagent_audit.tls import httpx_tls_kwargs, warn_if_verification_disabled
 from openagent_audit.tracing.drop_monitor import DropMonitor
-from openagent_audit.tracing.trace_store import LangfuseTraceStore, LocalTraceStore
+from openagent_audit.tracing.trace_store import LangfuseTraceStore, LocalTraceStore, TraceRecord
 
 _TEMPLATES_DIR = Path(__file__).parent / "templates"
 logger = logging.getLogger(__name__)
@@ -759,13 +759,10 @@ def create_audit_app(container: AppContainer) -> FastAPI:
         if not traces:
             raise HTTPException(status_code=404, detail="会话不存在")
         log_view(principal, "SESSION_VIEWED", "session", session_id)
-        trace_dicts = []
-        for t in traces:
-            d = _trace_dict(t)
-            if t.timestamp is not None:
-                d["timestamp"] = to_display(t.timestamp, display_tz).strftime(_TS_FORMAT)
-            trace_dicts.append(d)
-        return {"session_id": session_id, "traces": trace_dicts}
+        return {
+            "session_id": session_id,
+            "traces": [_trace_dict(t, display_tz) for t in traces],
+        }
 
     @app.get("/v1/traces")
     def list_traces(
@@ -780,13 +777,7 @@ def create_audit_app(container: AppContainer) -> FastAPI:
         traces = container.trace_store.list_traces(
             session_id=session_id, user_id=user_id, from_ts=start, to_ts=end
         )
-        summaries = []
-        for t in traces:
-            s = _trace_summary(t)
-            if t.timestamp is not None:
-                s["timestamp"] = to_display(t.timestamp, display_tz).strftime(_TS_FORMAT)
-            summaries.append(s)
-        return {"traces": summaries}
+        return {"traces": [_trace_summary(t, display_tz) for t in traces]}
 
     @app.get("/v1/audit-log")
     def audit_log(
@@ -1373,13 +1364,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 # ---------------------------------------------------------------------------
 
 
-def _trace_summary(t) -> dict:
+def _trace_summary(t: TraceRecord, display_tz: tzinfo) -> dict:
+    timestamp = to_display(t.timestamp, display_tz)
     return {
         "trace_id": t.trace_id,
         "session_id": t.session_id,
         "user_id": t.user_id,
         "name": t.name,
-        "timestamp": str(t.timestamp),
+        "timestamp": timestamp.strftime(_TS_FORMAT) if timestamp is not None else None,
+    }
+
+
+def _trace_dict(t: TraceRecord, display_tz: tzinfo) -> dict:
+    return {
+        **_trace_summary(t, display_tz),
+        "agent_tag": t.agent_tag,
+        "observations": [
+            {
+                "id": o.id,
+                "type": o.type,
+                "name": o.name,
+                "input": o.input,
+                "output": o.output,
+                "model": o.model,
+                "usage": o.usage,
+                "latency_ms": o.latency_ms,
+                "metadata": o.metadata,
+            }
+            for o in t.observations
+        ],
     }
 
 
@@ -1405,28 +1418,3 @@ def _build_inventory(container: AppContainer) -> dict:
         inventory["sessions"] = None
         inventory["traces"] = None
     return inventory
-
-
-def _trace_dict(t) -> dict:
-    return {
-        "trace_id": t.trace_id,
-        "session_id": t.session_id,
-        "user_id": t.user_id,
-        "agent_tag": t.agent_tag,
-        "name": t.name,
-        "timestamp": t.timestamp.isoformat(),
-        "observations": [
-            {
-                "id": o.id,
-                "type": o.type,
-                "name": o.name,
-                "input": o.input,
-                "output": o.output,
-                "model": o.model,
-                "usage": o.usage,
-                "latency_ms": o.latency_ms,
-                "metadata": o.metadata,
-            }
-            for o in t.observations
-        ],
-    }

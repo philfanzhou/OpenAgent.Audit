@@ -16,7 +16,7 @@ from openagent_audit.tracing.trace_store import (
 NOW = datetime(2026, 10, 20, tzinfo=timezone.utc)
 
 
-def trace(tid: str, session: str, user: str, ts: datetime = NOW) -> TraceRecord:
+def trace(tid: str, session: str, user: str, ts: datetime | None = NOW) -> TraceRecord:
     return TraceRecord(
         trace_id=tid, session_id=session, user_id=user, agent_tag="cs-bot",
         name="POST /agent/run", timestamp=ts,
@@ -44,6 +44,22 @@ class TestLocalTraceStore:
         assert s["session_id"] == "s1" and s["trace_count"] == 2
         assert s["agent_tags"] == ["cs-bot"]
         assert s["last_ts"] == NOW + timedelta(minutes=5)
+
+    def test_undated_trace_does_not_override_session_dates_or_expire(self):
+        store = LocalTraceStore()
+        store.upsert_trace(trace("undated", "s1", "u1", None))
+        store.upsert_trace(trace("dated", "s1", "u1"))
+        assert [t.trace_id for t in store.list_traces()] == ["dated", "undated"]
+        (session,) = store.list_sessions()
+        assert session["trace_count"] == 2
+        assert session["first_ts"] == session["last_ts"] == NOW
+        assert [t.trace_id for t in store.list_traces(from_ts=NOW)] == ["dated"]
+        cutoff = NOW + timedelta(days=1)
+        assert store.expired_trace_ids(cutoff) == ["dated"]
+        assert store.delete_older_than(cutoff) == ["dated"]
+        assert store.get_trace("undated") is not None
+        (session,) = store.list_sessions()
+        assert session["first_ts"] is session["last_ts"] is None
 
     def test_delete_older_than(self):
         store = LocalTraceStore()
@@ -149,12 +165,14 @@ class TestLangfuseTraceStore:
 
         from openagent_audit.services.audit_api import _trace_dict
 
-        payload = _trace_dict(store.list_traces(session_id="sess-1", with_observations=True)[0])
+        payload = _trace_dict(
+            store.list_traces(session_id="sess-1", with_observations=True)[0], timezone.utc
+        )
         assert payload["trace_id"] == "t-1"
         assert payload["session_id"] == "sess-1"
         assert payload["user_id"] == "usr_1"
         assert payload["agent_tag"] == "cs-bot"
-        assert payload["timestamp"].startswith("2026-10-20T10:00:00")
+        assert payload["timestamp"] == "2026-10-20 10:00:00"
         (obs,) = payload["observations"]
         assert obs["id"] == "obs-1" and obs["model"] == "glm-4"
         # structured input/output are flattened to renderable text, masks intact
