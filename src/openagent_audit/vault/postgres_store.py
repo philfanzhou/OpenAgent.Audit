@@ -13,6 +13,7 @@ import json
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 
+from openagent_audit.vault.audit_query import audit_where
 from openagent_audit.vault.hashchain import GENESIS_HASH, canonical_entry, entry_hash
 from openagent_audit.vault.models import AuditEntry, EntityCiphertextRow
 
@@ -220,43 +221,6 @@ class PostgresAuditDatabase:
             prev_hash=prev_hash, entry_hash=eh,
         )
 
-    def _audit_filters(
-        self,
-        *,
-        q: str | None = None,
-        from_ts: datetime | None = None,
-        to_ts: datetime | None = None,
-        role: str | None = None,
-        action: str | None = None,
-        before_seq: int | None = None,
-    ) -> tuple[str, list[object]]:
-        """Build the shared WHERE clause so listing and counting agree."""
-        clauses: list[str] = []
-        params: list[object] = []
-        if before_seq is not None:
-            clauses.append("seq < %s")
-            params.append(before_seq)
-        if from_ts is not None:
-            clauses.append("ts >= %s")
-            params.append(from_ts)
-        if to_ts is not None:
-            clauses.append("ts < %s")
-            params.append(to_ts)
-        if role:
-            clauses.append("role = %s")
-            params.append(role)
-        if action:
-            clauses.append("action LIKE %s")
-            params.append(f"%{action}%")
-        if q:
-            clauses.append(
-                "(actor LIKE %s OR action LIKE %s OR object_type LIKE %s "
-                "OR object_id LIKE %s OR role LIKE %s)"
-            )
-            like = f"%{q}%"
-            params += [like, like, like, like, like]
-        return (" WHERE " + " AND ".join(clauses)) if clauses else "", params
-
     def list_audit(
         self,
         limit: int = 200,
@@ -269,8 +233,9 @@ class PostgresAuditDatabase:
         role: str | None = None,
         action: str | None = None,
     ) -> list[AuditEntry]:
-        where, params = self._audit_filters(
-            q=q, from_ts=from_ts, to_ts=to_ts, role=role, action=action, before_seq=before_seq
+        where, params = audit_where(
+            placeholder="%s", q=q, from_ts=from_ts, to_ts=to_ts,
+            role=role, action=action, before_seq=before_seq
         )
         query = (
             _AUDIT_SELECT
@@ -312,8 +277,9 @@ class PostgresAuditDatabase:
         role: str | None = None,
         action: str | None = None,
     ) -> int:
-        where, params = self._audit_filters(
-            q=q, from_ts=from_ts, to_ts=to_ts, role=role, action=action
+        where, params = audit_where(
+            placeholder="%s", q=q, from_ts=from_ts, to_ts=to_ts,
+            role=role, action=action
         )
         query = "SELECT COUNT(*) FROM audit_log" + where
         with self._connect() as conn:

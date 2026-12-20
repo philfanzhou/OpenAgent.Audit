@@ -795,18 +795,9 @@ def create_audit_app(container: AppContainer) -> FastAPI:
         page, size = page_args(page, page_size)
         start, end = display_range_to_utc(from_ts, to_ts, display_tz)
 
-        entries = container.db.list_audit(
-            limit=size,
-            q=q,
-            offset=(page - 1) * size,
-            from_ts=start,
-            to_ts=end,
-            role=role,
-            action=action,
-        )
-        total = container.db.count_audit_entries(
-            q=q, from_ts=start, to_ts=end, role=role, action=action
-        )
+        filters = dict(q=q, from_ts=start, to_ts=end, role=role, action=action)
+        entries = container.db.list_audit(limit=size, offset=(page - 1) * size, **filters)
+        total = container.db.count_audit_entries(**filters)
         payload = {
             "entries": [
                 {

@@ -68,14 +68,6 @@ class AuditLogService:
         )
         return entry
 
-    def list_entries(self, limit: int = 200, before_seq: int | None = None) -> list[AuditEntry]:
-        """Return the newest audit entries, optionally ending before a sequence number.
-
-        ``before_seq`` pages backwards through the log; ``limit`` caps the
-        number of returned entries.
-        """
-        return self._db.list_audit(limit=limit, before_seq=before_seq)
-
     def verify(self) -> dict:
         """Verify the hash chain over every stored entry.
 
