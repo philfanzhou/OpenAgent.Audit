@@ -118,6 +118,19 @@ class TestSessionSearch:
         by_agent = user_client.get("/v1/sessions", params={"agent": "bot-1"}).json()
         assert by_agent["total"] == 6
 
+    @pytest.mark.parametrize("bound", ["from_ts", "to_ts"])
+    def test_date_filter_excludes_undated_sessions(self, user_client, container, bound):
+        _seed_sessions(container, 1)
+        container.trace_store.upsert_trace(
+            TraceRecord("undated", "sess-unknown", "user", "bot", "chat", None)
+        )
+        assert user_client.get("/v1/sessions").json()["total"] == 2
+
+        cutoff = "2026-11-01T08:00" if bound == "from_ts" else "2026-11-01T09:00"
+        for endpoint, key in [("/v1/sessions", "sessions"), ("/v1/traces", "traces")]:
+            rows = user_client.get(endpoint, params={bound: cutoff}).json()[key]
+            assert [row["session_id"] for row in rows] == ["sess-0000"]
+
     def test_date_range_filters(self, user_client, container):
         """Session rows are stored in UTC; the filter is entered in local time.
 
