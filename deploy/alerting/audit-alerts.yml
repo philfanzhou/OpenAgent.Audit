@@ -37,5 +37,5 @@ groups:
         annotations:
           summary: "Unusual restore/reveal volume in the last 15 minutes"
           description: >-
-            More than 5 reveals in 15 minutes — verify the approvals in the
-            audit log (audit-web) match an active investigation.
+            More than 5 reveals in 15 minutes. Check ADMIN_LOGIN and ENTITY_REVEALED
+            events in the audit log against the active investigation.

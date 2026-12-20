@@ -176,8 +176,7 @@ class protect_batch:
     Without this, ``protect()`` wrote per field: if field 1 succeeded and
     field 2 failed, the batch was dropped (fail-closed) but field 1's
     ciphertext stayed in the vault forever — an orphan row whose masked
-    placeholder was never forwarded, and which no restore request could ever
-    reference legitimately.
+    placeholder was never forwarded to the console.
 
     Usage (masking pipeline)::
 

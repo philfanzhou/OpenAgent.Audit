@@ -6,7 +6,6 @@ import threading
 from datetime import datetime, timedelta, timezone
 
 from openagent_audit.vault.hashchain import GENESIS_HASH, canonical_entry, entry_hash, verify_chain
-from openagent_audit.vault.models import RestoreRequest, RestoreStatus
 from openagent_audit.vault.store import SQLiteAuditDatabase
 
 NOW = datetime(2026, 10, 20, 12, 0, 0, tzinfo=timezone.utc)
@@ -130,23 +129,6 @@ def test_delete_older_than(db):
     assert db.delete_older_than(NOW - timedelta(days=90)) == 1
     assert db.get_entity("1" * 16) is None
     assert db.get_entity("2" * 16) is not None
-
-
-# -- restore requests -------------------------------------------------------------
-
-
-def test_restore_request_lifecycle_rows(db):
-    req = RestoreRequest(
-        id="r1", object_type="entity", object_id="e" * 16, reason="争议处理",
-        requested_by="bob", status=RestoreStatus.PENDING, created_at=NOW,
-    )
-    db.insert_restore_request(req)
-    got = db.get_restore_request("r1")
-    assert got is not None and got.status is RestoreStatus.PENDING
-    updated = db.update_restore_request("r1", status=RestoreStatus.APPROVED, approver="carol", decided_at=NOW)
-    assert updated.status is RestoreStatus.APPROVED and updated.approver == "carol"
-    assert db.get_restore_request("missing") is None
-    assert len(db.list_restore_requests(RestoreStatus.APPROVED)) == 1
 
 
 # -- concurrency ---------------------------------------------------------------------

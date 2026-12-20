@@ -297,29 +297,22 @@ def search_sessions(
     if demo_hidden:
         sessions = [s for s in sessions if not is_demo_session(s.get("session_id", ""))]
 
-    def sort_key(session: dict):
-        return session.get("last_ts") or session.get("first_ts") or datetime.min.replace(
-            tzinfo=UTC
-        )
-
-    sessions = sorted(sessions, key=sort_key, reverse=True)
-
-    def in_scope(session: dict) -> bool:
-        moment = sort_key(session)
-        if from_ts:
-            start, _ = display_range_to_utc(from_ts, None, container.display_tz)
-            if start and moment < start:
-                return False
-        if to_ts:
-            _, end = display_range_to_utc(None, to_ts, container.display_tz)
-            if end and moment >= end:
-                return False
-        return True
+    def session_time(session: dict) -> datetime | None:
+        return session.get("last_ts") or session.get("first_ts")
 
     filtered_any = False
     if from_ts or to_ts:
-        sessions = [s for s in sessions if in_scope(s)]
+        start, end = display_range_to_utc(from_ts, to_ts, container.display_tz)
+        sessions = [
+            s for s in sessions
+            if (moment := session_time(s)) is not None
+            and (start is None or moment >= start)
+            and (end is None or moment < end)
+        ]
         filtered_any = True
+    # Missing dates sort last but never stand in for a real timestamp in a filter.
+    earliest = datetime.min.replace(tzinfo=UTC)
+    sessions = sorted(sessions, key=lambda s: session_time(s) or earliest, reverse=True)
     if agent:
         needle = agent.lower()
         sessions = [s for s in sessions if any(needle in str(t).lower() for t in s.get("agent_tags", []))]
