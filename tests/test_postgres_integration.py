@@ -67,6 +67,10 @@ def test_vault_and_audit_flow(pg_db):
                             action="RESTORE_APPROVED", object_type="entity", object_id="e" * 16,
                             detail={"request_id": "r1"})
     assert e2.prev_hash == e1.entry_hash
+    filters = dict(q="compliance", role="compliance_lead", action="RESTORE", from_ts=e1.ts)
+    assert pg_db.count_audit_entries(**filters) == 2
+    assert pg_db.list_audit(limit=1, offset=1, **filters) == [e1]
+    assert pg_db.list_audit(before_seq=e2.seq, **filters) == [e1]
     rows = [
         {"seq": e.seq, "ts": e.ts, "actor": e.actor, "role": e.role, "action": e.action,
          "object_type": e.object_type, "object_id": e.object_id, "detail": e.detail,

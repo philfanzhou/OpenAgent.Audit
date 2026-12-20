@@ -29,6 +29,18 @@ def test_genesis_prev_hash():
     assert entry.prev_hash == GENESIS_HASH
 
 
+def test_filtered_page_and_count_share_bounds_and_keep_cursor(db):
+    for i in range(4):
+        db.append_audit(ts=NOW + timedelta(minutes=i), actor="O'Brien", role="user",
+                        action="SESSION_VIEWED", object_id="s-1")
+    filters = dict(q="O'Brien", role="user", action="VIEW",
+                   from_ts=NOW, to_ts=NOW + timedelta(minutes=3))
+    assert db.count_audit_entries(**filters) == 3
+    page = db.list_audit(limit=2, offset=1, **filters)
+    assert [row.ts for row in page] == [NOW + timedelta(minutes=1), NOW]
+    assert db.list_audit(before_seq=page[0].seq, **filters) == page[1:]
+
+
 def test_chain_links_forward(db):
     e1 = db.append_audit(ts=NOW, actor="a", role="auditor", action="VIEW")
     e2 = db.append_audit(ts=NOW, actor="b", role="auditor", action="VIEW")
