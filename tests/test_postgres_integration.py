@@ -39,9 +39,9 @@ def pg_db():
     from openagent_audit.vault.postgres_store import PostgresAuditDatabase
 
     db = PostgresAuditDatabase(PG_DSN)
-    # clean slate between tests
+    # PostgreSQL requires the referencing replay table in the same TRUNCATE.
     with db._connect() as conn:
-        conn.execute("TRUNCATE entity_ciphertext, audit_log, restore_request")
+        conn.execute("TRUNCATE otlp_entity_replay, entity_ciphertext, audit_log, restore_request")
     return db
 
 
