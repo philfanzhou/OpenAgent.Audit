@@ -65,6 +65,7 @@ from openagent_audit.services.auth import (
     Session,
     SessionStore,
     check,
+    login_token_key,
     verify_password_hash,
 )
 from openagent_audit.services.decrypt_client import (
@@ -141,10 +142,12 @@ class AppContainer:
     object_store: object | None
     drop_monitor: DropMonitor = field(default_factory=DropMonitor)
     sso: SsoClient | None = None
+    # Brute-force guard shared by every login path (test account, static
+    # users, token logins and the admin step-up). Defaults match the
+    # documented AUDIT_LOGIN_* defaults so hand-built containers stay safe.
+    login_throttle: LoginThrottle = field(default_factory=LoginThrottle)
     # Display timezone: entries are stored in UTC and rendered in this zone.
     display_tz: object = field(default_factory=lambda: UTC)
-    # Brute-force guard for the password-backed login paths.
-    login_throttle: LoginThrottle = field(default_factory=LoginThrottle)
 
 
 def build_container(settings: Settings) -> AppContainer:
@@ -198,6 +201,10 @@ def build_container(settings: Settings) -> AppContainer:
             admin_unlock_seconds=settings.admin_session_minutes * 60,
             admin_cooldown_seconds=settings.admin_cooldown_minutes * 60,
             test_session_seconds=settings.test_session_minutes * 60,
+        ),
+        login_throttle=LoginThrottle(
+            max_failures=settings.login_max_failures,
+            lockout_seconds=settings.login_lockout_seconds,
         ),
         reveal=reveal,
         trace_store=trace_store,
@@ -343,6 +350,18 @@ def _cooldown_message(seconds: int) -> str:
     else:
         wait = f"{secs} 秒"
     return f"该账号刚刚结束管理员会话，需等待 {wait} 后才能再次登录。"
+
+
+def _lockout_message(seconds: int) -> str:
+    """Human-readable wait time for the brute-force login freeze."""
+    minutes, secs = divmod(max(seconds, 0), 60)
+    if minutes and secs:
+        wait = f"{minutes} 分 {secs} 秒"
+    elif minutes:
+        wait = f"{minutes} 分钟"
+    else:
+        wait = f"{secs} 秒"
+    return f"登录失败次数过多，请 {wait} 后重试。"
 
 
 def _admin_credentials_match(settings: Settings, username: str, password: str) -> bool:
@@ -526,6 +545,63 @@ def create_audit_app(container: AppContainer) -> FastAPI:
             object_id=object_id,
         )
 
+    def _audit_login_locked(key: str, waiting: int, reason: str) -> None:
+        """Record a login freeze (triggered or hit) in the audit log."""
+        container.audit.append(
+            actor=key[:200],
+            role=ROLE_USER,
+            action="LOGIN_LOCKED",
+            object_type="login",
+            object_id=key[:200],
+            detail={"retry_after_seconds": waiting, "reason": reason},
+        )
+
+    def _password_login(username: str, password: str) -> tuple[Principal | None, str, str, int]:
+        """Username/password sign-in shared by /console/api/login/test and /ui/login.
+
+        Accepts both the local test account and the ``AUDIT_STATIC_USERS``
+        accounts (test account first on a name collision — backwards
+        compatibility, see ``IdentityResolver.resolve_password_account``).
+        Returns ``(principal, via, error, status)``: on failure the principal
+        is None and the caller answers with the given status and message.
+
+        The brute-force freeze is checked BEFORE any credential comparison so
+        a frozen key cannot be used as a timing oracle, and every attempt is
+        counted (or cleared) exactly here — never in the endpoints.
+        """
+        name = (username or "").strip()
+        # 计数维度：用户名（与令牌/管理员路径各自独立）。
+        key = name or "<empty-username>"
+        waiting = container.login_throttle.locked_for(key)
+        if waiting > 0:
+            # 冻结期间即使凭据正确也拒绝。
+            _audit_login_locked(key, waiting, "locked-out")
+            return None, "", _lockout_message(waiting), 429
+
+        principal = container.identities.resolve_password_account(name, password or "")
+        if principal is None:
+            triggered = container.login_throttle.record_failure(key)
+            if triggered:
+                _audit_login_locked(key, triggered, "brute-force")
+            if name and not (password or ""):
+                error = "请输入密码。"
+            elif (
+                not (settings.test_username and settings.test_password)
+                and not settings.static_users
+            ):
+                error = (
+                    "本地账号登录未启用（未配置 AUDIT_TEST_* 或 AUDIT_STATIC_USERS）。"
+                    "请改用企业账号登录。"
+                )
+            else:
+                # 不区分“用户不存在”与“密码错误”。
+                error = "账号或密码不正确。"
+            return None, "", error, 401
+
+        container.login_throttle.record_success(key)
+        via = "test-account" if principal.ephemeral else "static-user"
+        return principal, via, "", 200
+
     def page_args(page: int, page_size: int | None = None) -> tuple[int, int]:
         """Clamp paging to the console policy: 10 per page, at most 20 pages.
 
@@ -648,7 +724,6 @@ def create_audit_app(container: AppContainer) -> FastAPI:
                 status_code=429,
                 detail=f"管理员密码错误次数过多，请 {int(throttled) + 1} 秒后再试。",
             )
-
         # 管理账号由服务端配置（AUDIT_ADMIN_USERNAME）固定，客户端只需提供密码；
         # 此前前端误传企业账号用户名，导致密码正确也永远校验失败。
         # The server validates the configured administrator account and
@@ -925,35 +1000,19 @@ def create_audit_app(container: AppContainer) -> FastAPI:
 
     @app.post("/console/api/login/test")
     async def console_login_test(body: TestLoginBody, request: Request):
-        """测试账号登录（JSON）：与 /ui/login 的本地账号路径共用逻辑。"""
-        principal: Principal | None = None
-        if body.username.strip():
-            tkey = f"test:{body.username.strip()}"
-            waiting = container.login_throttle.retry_after(tkey)
-            if waiting > 0:
-                raise HTTPException(
-                    status_code=429,
-                    detail=f"尝试次数过多，请 {int(waiting) + 1} 秒后再试。",
-                )
-            principal = container.identities.resolve_test_account(
-                body.username.strip(), body.password
-            )
-            if principal is None:
-                container.login_throttle.record_failure(tkey)
-            else:
-                container.login_throttle.record_success(tkey)
+        """账号登录（JSON）：与 /ui/login 的本地账号路径共用逻辑。
+
+        路径名保留历史 ``login/test``（前端兼容）；既接受测试账号，也接受
+        AUDIT_STATIC_USERS 静态账号（静态账号为普通用户、非 ephemeral）。
+        """
+        principal, via, error, status = _password_login(body.username, body.password)
         if principal is None:
-            if not settings.test_username or not settings.test_password:
-                raise HTTPException(
-                    status_code=503,
-                    detail="测试账号未启用（AUDIT_TEST_USERNAME/AUDIT_TEST_PASSWORD 为空）。请改用企业账号登录。",
-                )
-            raise HTTPException(status_code=401, detail="测试账号或密码不正确。")
+            raise HTTPException(status_code=status, detail=error)
 
         session = container.sessions.create(principal)
         _record_login(
             container, principal,
-            {"via": "test-account", "ephemeral": principal.ephemeral},
+            {"via": via, "ephemeral": principal.ephemeral},
         )
         secure = _cookie_security(request)
         response = JSONResponse({"username": principal.username, "role": principal.role})
@@ -1108,49 +1167,54 @@ def create_audit_app(container: AppContainer) -> FastAPI:
         """Manual sign-in paths.
 
         The primary path is the SSO round trip above. This endpoint handles the
-        two manual fallbacks: pasting a platform token, and the local test
-        account (an ordinary user that can never reach the admin role).
+        two manual fallbacks: pasting a platform token, and the local
+        username/password accounts (the ephemeral test account and the
+        ``AUDIT_STATIC_USERS`` static accounts — both via the shared
+        ``_password_login`` so the brute-force guard covers them).
         """
         principal: Principal | None = None
         via = ""
+        token_value = (token or "").strip()
+        token_failed = False
 
-        if token.strip():
-            principal = container.identities.resolve(token.strip())
-            via = settings.auth_provider
-
-        if principal is None and username.strip():
-            # Brute-force guard: without it the test password can be guessed
-            # indefinitely (and each miss appends an audit entry).
-            tkey = f"test:{username.strip()}"
-            waiting = container.login_throttle.retry_after(tkey)
+        if token_value:
+            # 令牌登录也计入防暴力计数；键为令牌指纹（哈希），不存明文。
+            tkey = login_token_key(token_value)
+            waiting = container.login_throttle.locked_for(tkey)
             if waiting > 0:
+                _audit_login_locked(tkey, waiting, "locked-out")
                 return _render_login_error(
                     request,
-                    f"尝试次数过多，请 {int(waiting) + 1} 秒后再试。",
+                    _lockout_message(waiting),
                     429,
                 )
-            principal = container.identities.resolve_test_account(username.strip(), password)
-            if principal is not None:
-                via = "test-account"
-                container.login_throttle.record_success(tkey)
+            principal = container.identities.resolve(token_value)
+            if principal is None:
+                token_failed = True
+                triggered = container.login_throttle.record_failure(tkey)
+                if triggered:
+                    _audit_login_locked(tkey, triggered, "brute-force")
             else:
-                container.login_throttle.record_failure(tkey)
+                container.login_throttle.record_success(tkey)
+                via = settings.auth_provider
 
+        if principal is None and (username.strip() or password):
+            principal, via, error, status = _password_login(username, password)
+            if principal is None:
+                return render(
+                    request,
+                    "login.html",
+                    error=error,
+                    test_username=settings.test_username,
+                    show_test_login=True,
+                    sso_enabled=bool(container.sso and container.sso.is_enabled()),
+                    status_code=status,
+                )
         if principal is None:
-            if username.strip() and not password:
-                message = "请输入测试账号的密码。"
-            elif username.strip() or password:
-                if not settings.test_username or not settings.test_password:
-                    message = (
-                        "测试账号未启用（AUDIT_TEST_USERNAME/AUDIT_TEST_PASSWORD 为空）。"
-                        "请改用企业账号登录。"
-                    )
-                else:
-                    message = "测试账号或密码不正确。"
-            elif token.strip():
+            if token_failed:
                 message = "OpenAgent 令牌无效，或平台暂时不可达。"
             else:
-                message = "请使用企业账号登录，或使用测试账号。"
+                message = "请使用企业账号登录，或使用本地账号登录。"
             return _render_login_error(request, message, 401)
 
         session = container.sessions.create(principal)

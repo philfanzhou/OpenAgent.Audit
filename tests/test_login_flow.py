@@ -157,7 +157,7 @@ class TestTestAccountLogin:
         page = client.post("/ui/login", data={"username": "test", "password": "nope"})
 
         assert page.status_code == 401
-        assert "测试账号或密码不正确" in page.text
+        assert "账号或密码不正确" in page.text
 
     def test_disabled_test_account_explains_itself(self, tmp_path, keypair):
         container = _make_app(tmp_path, keypair, test_username="", test_password="")
@@ -170,7 +170,7 @@ class TestTestAccountLogin:
         )
 
         assert page.status_code == 401
-        assert "测试账号未启用" in page.text
+        assert "本地账号登录未启用" in page.text
 
     def test_nothing_entered_keeps_the_generic_hint(self, tmp_path, keypair):
         container = _make_app(tmp_path, keypair)
@@ -183,7 +183,7 @@ class TestTestAccountLogin:
         )
 
         assert page.status_code == 401
-        assert "请使用企业账号登录，或使用测试账号" in page.text
+        assert "请使用企业账号登录，或使用本地账号登录" in page.text
 
     def test_test_account_cannot_reach_admin(self, tmp_path, keypair):
         container = _make_app(tmp_path, keypair)
