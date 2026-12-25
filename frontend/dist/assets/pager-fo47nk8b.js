@@ -1,0 +1,1 @@
+import{E as i}from"./index-CFKWQ6Zd.js";function v({page:n,totalPages:r,jumpTo:u,load:a}){function t(){n.value=1,a()}function c(){const e=parseInt(u.value,10);if(!e||e<1||e>r.value){i.warning(`请输入 1 ~ ${r.value} 之间的页码`);return}u.value="",n.value=e,a()}return{search:t,jump:c}}export{v as c};
