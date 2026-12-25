@@ -124,6 +124,22 @@ function fmtBytes(n) {
 // ── 附件展示：文本流里不再混入小芯片，附件独立成行平铺卡片 ──
 // messageParts() 把含标记的文本拆成「正文片段 + 附件列表」两部分，
 // 附件在消息卡片底部像邮件附件一样逐个平铺，扫描对话时一眼可见。
+// ── 完整性提示 ──
+// 审计台展示"用户提问 / 模型回答"完全依赖携带 langfuse.observation.input/output 的
+// 回合 span。若一条 trace 下只有工具 span，说明上游（Agent）没有上报这一轮的对话
+// 正文——不是审计台漏显示。这里显式标注，避免审计员误判。
+function hasConversationContent(trace) {
+  // 工具 span 也带 input/output（入参 / 返回值），但那不是对话正文；只认非工具 span。
+  return (trace.observations || []).some(
+    (o) => !String(o.type || '').toLowerCase().startsWith('tool') && (o.input || o.output)
+  )
+}
+
+// 工具 span 的 input 若上游直接 ToString() 了 .NET 对象，会以类型名形式出现；
+// 识别后显示为占位说明，而不是一串对审计员无意义的类型签名。
+function isUnserializedDotNetObject(text) {
+  return typeof text === 'string' && /^System\.Collections\.Generic\./.test(text.trim())
+}
 function messageParts(text) {
   const segs = parseEntSegments(text)
   return {
@@ -205,6 +221,16 @@ watch(sessionId, () => {
         · {{ t.name }}
       </p>
 
+      <el-alert
+        v-if="!hasConversationContent(t)"
+        type="warning"
+        :closable="false"
+        show-icon
+        class="content-warning"
+        title="此记录未包含用户提问与模型回答"
+        description="该会话仅上报了工具调用，对话正文未被上游 Agent 写入审计链路。下方为工具的入参与返回结果，不是用户提问或模型回答。"
+      />
+
       <div v-for="o in t.observations" :key="o.id || o.name" class="observation">
         <p class="obs-head">
           <span class="obs-kind-label">{{ o.type }}</span>
@@ -217,7 +243,10 @@ watch(sessionId, () => {
           <div class="msg-label label-user">用户</div>
           <div class="msg-body">
             <template v-for="(seg, idx) in messageParts(o.input).text" :key="'i' + idx">
-              <span v-if="seg.type === 'text'">{{ seg.text }}</span>
+              <span v-if="seg.type === 'text' && isUnserializedDotNetObject(seg.text)" class="ent-chip" title="上游以 .NET 类型名上报，参数内容未被序列化">
+                [未序列化的参数对象]
+              </span>
+              <span v-else-if="seg.type === 'text'">{{ seg.text }}</span>
               <span v-else-if="revealed[seg.entityId]" class="ent-revealed">{{ revealed[seg.entityId] }}</span>
               <button
                 v-else
@@ -398,6 +427,7 @@ watch(sessionId, () => {
 .media-footer-note { font-size: 12px; color: #94a3b8; }
 .media-footer-actions { display: flex; gap: 8px; }
 .meta-line { color: #475569; font-size: 13px; margin: 0 0 6px; }
+.content-warning { margin: 0 0 8px; width: auto; }
 .obs-head { margin: 16px 0 8px; display: flex; align-items: center; gap: 8px; }
 .obs-kind-label { font-size: 11.5px; font-weight: 600; color: #94a3b8;
   text-transform: uppercase; letter-spacing: 0.04em; }
