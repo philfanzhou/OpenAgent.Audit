@@ -122,7 +122,21 @@ class RetentionJob:
                 except Exception:
                     failures.append({"side": "vault", "entity_id": entity_id})
 
-        archived = self._archive(now) if self._store is not None else 0
+        archive_backlog: int | None = 0
+        if self._store is not None:
+            try:
+                archived = self._archive(now)
+            except Exception as exc:
+                # Previously this raised past the RETENTION_RUN audit append, so a
+                # failed archive left no audit trace at all. Record it as partial
+                # with an unknown backlog and keep going.
+                archived = 0
+                archive_backlog = None
+                failures.append(
+                    {"side": "archive", "operation": "archive", "error": type(exc).__name__}
+                )
+        else:
+            archived = 0
 
         summary = {
             "traces_deleted": traces_deleted,
@@ -135,8 +149,8 @@ class RetentionJob:
                 "trace_deletion": any(f["side"] == "trace" for f in failures),
                 "vault_deletion": any(f["side"] == "vault" for f in failures),
                 "failures": failures,
-                # An archive failure raises before a summary can be returned.
-                "archive_backlog": 0,
+                # None = archive raised, backlog unknown (see the archive failure above).
+                "archive_backlog": archive_backlog,
             },
         }
         self._audit.append(

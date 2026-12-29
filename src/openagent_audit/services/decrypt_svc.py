@@ -81,7 +81,9 @@ def build_deps(settings: Settings) -> DecryptServiceDeps:
 
 def _check_service_token(request: Request, token: str) -> None:
     header = request.headers.get("Authorization", "")
-    if not hmac.compare_digest(header, f"Bearer {token}"):
+    # Compare bytes: ``compare_digest`` raises TypeError on non-ASCII str, which would
+    # turn a malformed header into a 500 instead of a 401.
+    if not hmac.compare_digest(header.encode(), f"Bearer {token}".encode()):
         raise HTTPException(status_code=401, detail="服务令牌无效")
 
 

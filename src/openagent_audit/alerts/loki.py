@@ -8,6 +8,7 @@ never entity values, never ciphertext.
 from __future__ import annotations
 
 import json
+import logging
 import time
 
 import httpx
@@ -47,7 +48,10 @@ class LokiPushClient:
             resp = self._client.post(f"{self._url}/loki/api/v1/push", json=payload)
             resp.raise_for_status()
             return True
-        except Exception:
+        except Exception as exc:
+            # Loki is the alerting channel: a dead Loki must be visible in our own
+            # logs, not only as a counter nobody scrapes.
+            logging.getLogger(__name__).warning("Loki push failed: %s", type(exc).__name__)
             self.push_failures += 1
             return False
 

@@ -710,10 +710,11 @@ def create_audit_app(container: AppContainer) -> FastAPI:
             )
             raise HTTPException(status_code=429, detail=_cooldown_message(waiting))
 
-        # Failure throttle: the cooldown above only arms after a successful
-        # admin session, so wrong passwords could otherwise be retried
-        # indefinitely on this endpoint.
-        akey = f"admin:{session.principal.username}"
+        # Failure throttle keyed on the admin account (the credential actually being
+        # guessed): with N static accounts a session-keyed throttle would hand an
+        # attacker N separate guess budgets against the one admin password. The
+        # cooldown above stays per session user by design (it arms after success).
+        akey = f"admin:{settings.admin_username}"
         throttled = container.login_throttle.retry_after(akey)
         if throttled > 0:
             _record_admin_login_blocked(
@@ -1277,10 +1278,10 @@ def create_audit_app(container: AppContainer) -> FastAPI:
                 _cooldown_message(waiting), 429, wait_seconds=waiting
             )
 
-        # Failure throttle keyed on the session user: the cooldown above only
-        # arms after a successful admin session, so without this a wrong
-        # password could be retried indefinitely.
-        akey = f"admin:{session.principal.username}"
+        # Failure throttle keyed on the admin account (the credential being guessed),
+        # not the session user — see the JSON variant above for why. The cooldown
+        # above is per session user by design.
+        akey = f"admin:{settings.admin_username}"
         throttled = container.login_throttle.retry_after(akey)
         if throttled > 0:
             _record_admin_login_blocked(

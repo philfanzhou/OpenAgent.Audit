@@ -17,8 +17,10 @@ Sign-in tokens are printed at startup.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import pathlib
+import secrets
 import sys
 import tempfile
 
@@ -27,9 +29,11 @@ sys.path.insert(0, str(ROOT / "src"))
 
 DEMO_USERS = "demo-alice:alice:user,demo-bob:bob:user"
 ADMIN_USERNAME = "admin"
-ADMIN_PASSWORD = "admin@123456"
+# Generated per run and printed once at startup. A committed constant would be a
+# well-known password that ends up copy-pasted into a real .env.
+ADMIN_PASSWORD = secrets.token_urlsafe(12)
 TEST_USERNAME = "test"
-TEST_PASSWORD = "test@123456"
+TEST_PASSWORD = secrets.token_urlsafe(12)
 
 
 def main() -> int:
@@ -57,7 +61,9 @@ def main() -> int:
 
     public_key = data_dir / "audit_public_key.pem"
     private_key = data_dir / "audit_private_key.pem"
-    passphrase = "local-dev-passphrase"
+    # Stable across runs (the key pair is generated once and reused) but not a
+    # committed literal: derived from this machine's data directory.
+    passphrase = "local-dev:" + hashlib.sha256(str(data_dir).encode()).hexdigest()[:32]
     if not (public_key.exists() and private_key.exists()):
         public, private = generate_keypair(passphrase.encode())
         public_key.write_bytes(public)
@@ -102,10 +108,10 @@ def main() -> int:
     print("    bob   : demo-bob")
     print()
     print("  2) 测试账号（普通用户，不能登录管理员，1 小时过期）：")
-    print(f"    {TEST_USERNAME} / （密码见脚本顶部 TEST_PASSWORD 常量，仅限本机演示）")
+    print(f"    {TEST_USERNAME} / {TEST_PASSWORD}   (generated for this run — local demo only)")
     print()
     print("  3) 管理员（5 分钟有效，退出后 10 分钟内不可再登录）：")
-    print(f"    {ADMIN_USERNAME} / （密码见脚本顶部 ADMIN_PASSWORD 常量，仅限本机演示）")
+    print(f"    {ADMIN_USERNAME} / {ADMIN_PASSWORD}   (generated for this run — local demo only)")
     print("  使用方式   : 先用 1) 或 2) 登录，再点右上角「登录管理员」")
     print("=" * 68)
 

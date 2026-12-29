@@ -616,6 +616,11 @@ class IdentityResolver:
         # token -> (expires_at, username); username=None marks a cached
         # negative lookup so bogus tokens do not hammer the platform.
         self._cache: dict[str, tuple[float, str | None]] = {}
+        # Upper bound on cached lookups. Every distinct bearer token (bogus ones
+        # included) inserts an entry; without a cap, token spam grows memory without
+        # limit. At the cap, expired entries are dropped first; only if still full is
+        # the cache reset (safe: short-TTL cache, a miss costs one upstream lookup).
+        self._cache_max = max(1, int(getattr(self._settings, "auth_cache_max_entries", 4096)))
         self._own_client = None
         self._lock = threading.Lock()
 
@@ -737,8 +742,13 @@ class IdentityResolver:
         self._remember(token, None, _NEGATIVE_CACHE_SECONDS)
 
     def _remember(self, token: str, username: str | None, ttl: float) -> None:
+        now = time.monotonic()
         with self._lock:
-            self._cache[token] = (time.monotonic() + ttl, username)
+            if token not in self._cache and len(self._cache) >= self._cache_max:
+                self._cache = {k: v for k, v in self._cache.items() if v[0] > now}
+                if len(self._cache) >= self._cache_max:
+                    self._cache.clear()
+            self._cache[token] = (now + ttl, username)
 
     def _http_get(self, token: str):
         if self._client is not None:
