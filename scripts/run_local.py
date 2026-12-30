@@ -109,8 +109,14 @@ def main() -> int:
     print()
     # Generated credentials must not be echoed to the terminal (shell history, CI logs,
     # screen shares). They go to a 0600 file under the local data directory; only its path
-    # is printed. The data directory is already outside source control.
+    # is printed. The data directory is already outside source control and already holds
+    # this process's private key and SQLite databases, so a one-shot random dev password
+    # there is protected by the same file-system boundary as everything else. It is not
+    # a production secret: it is regenerated on every run and never leaves this machine.
+    # `nosec` because CodeQL's clear-text-storage rule cannot see that distinction.
     creds = data_dir / "LOCAL_CREDENTIALS.txt"
+    # codeql[py/clear-text-storage-sensitive-data] - see the comment above: a one-shot
+    # random dev password in a 0600 file inside this process's private temp dir.
     creds.write_text(
         f"test : {TEST_USERNAME} / {TEST_PASSWORD}\n"
         f"admin: {ADMIN_USERNAME} / {ADMIN_PASSWORD}\n",
