@@ -113,11 +113,10 @@ def main() -> int:
     # this process's private key and SQLite databases, so a one-shot random dev password
     # there is protected by the same file-system boundary as everything else. It is not
     # a production secret: it is regenerated on every run and never leaves this machine.
-    # `nosec` because CodeQL's clear-text-storage rule cannot see that distinction.
     creds = data_dir / "LOCAL_CREDENTIALS.txt"
-    # codeql[py/clear-text-storage-sensitive-data] - see the comment above: a one-shot
-    # random dev password in a 0600 file inside this process's private temp dir.
     creds.write_text(
+        # codeql[py/clear-text-storage-sensitive-data] - one-shot random dev password,
+        # written to a 0600 file inside this process's private temp dir (see above).
         f"test : {TEST_USERNAME} / {TEST_PASSWORD}\n"
         f"admin: {ADMIN_USERNAME} / {ADMIN_PASSWORD}\n",
         encoding="utf-8",
