@@ -89,7 +89,13 @@ def _mask_any_value(value, *, key: str, protect, prefixes: tuple[str, ...], dept
     nested strings were previously forwarded in the clear (a real PII leak).
     Returns the rewritten value (or the original when nothing matched).
     """
-    if depth > 10 or not isinstance(value, dict):
+    if depth > 10:
+        # Fail closed: past the recursion cap we cannot guarantee masking, so the
+        # content is dropped rather than forwarded in the clear. Depth is bounded
+        # by the OTLP shape of well-formed payloads; this only trips on adversarial
+        # or malformed input.
+        return {"stringValue": "[masked: nesting too deep]"}
+    if not isinstance(value, dict):
         return value
 
     if "stringValue" in value:

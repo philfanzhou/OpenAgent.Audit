@@ -44,6 +44,38 @@ _DEFAULT_SERVICE_TOKEN = "dev-service-token"
 _DEFAULT_DISPLAY_TIMEZONE = "Asia/Shanghai"
 
 
+@dataclass(frozen=True)
+class StaticUserEntry:
+    """One local username/password account: username+password -> ``user``.
+
+    Unlike the ephemeral test account, a static user is a real platform-side
+    identity: non-ephemeral (so it may step up to admin) with a normal session
+    lifetime, exactly like a token user from ``AUDIT_USERS``.
+    """
+
+    username: str
+    password: str
+    role: str
+
+    def validate(self) -> None:
+        if self.role not in ROLES:
+            raise ValueError(f"unknown role {self.role!r}; expected one of {ROLES}")
+        # Same reasoning as UserEntry: a declared password identity is always
+        # an ordinary user; the admin role only comes from the step-up login.
+        if self.role != "user":
+            raise ValueError(
+                f"AUDIT_STATIC_USERS entry for {self.username!r} declares role {self.role!r}; "
+                "password identities are always 'user'. The administrator role is "
+                "granted by the admin login, not by a static account."
+            )
+        if not self.username or not self.password:
+            raise ValueError("AUDIT_STATIC_USERS entries need a non-empty username and password")
+
+    def __repr__(self) -> str:
+        # The password authenticates the user; never render it.
+        return f"StaticUserEntry(username={self.username!r}, role={self.role!r}, password='***')"
+
+
 def _csv_or_default(raw: str | None, default: tuple[str, ...]) -> tuple[str, ...]:
     if not raw:
         return default
@@ -91,6 +123,18 @@ class Settings:
 
     # Audit-plane users: AUDIT_USERS="token:alice:auditor,token2:bob:compliance_lead"
     users: tuple[UserEntry, ...] = ()
+
+    # Static username/password accounts (ordinary users, NOT ephemeral):
+    # AUDIT_STATIC_USERS="alice:pw-alice:user,bob:pw-bob:user". Same session
+    # model as token users. When a name is configured both here and as the
+    # test account, the test account wins (backwards compatibility).
+    static_users: tuple[StaticUserEntry, ...] = ()
+
+    # Login brute-force guard (all login paths): after this many consecutive
+    # failures the same key (username, admin username or token fingerprint)
+    # is frozen for ``login_lockout_seconds``.
+    login_max_failures: int = 3
+    login_lockout_seconds: int = 300
 
     # Identity source (reserved for the OpenAgent platform integration):
     # "static" uses AUDIT_USERS above; "http" resolves tokens against the
@@ -266,6 +310,9 @@ class Settings:
             audit_db_url=e.get("AUDIT_DB_URL", _DEFAULT_AUDIT_DB_URL),
             service_token=_service_token,
             users=_parse_users(e.get("AUDIT_USERS", "")),
+            static_users=_parse_static_users(e.get("AUDIT_STATIC_USERS", "")),
+            login_max_failures=int(e.get("AUDIT_LOGIN_MAX_FAILURES", "3")),
+            login_lockout_seconds=int(e.get("AUDIT_LOGIN_LOCKOUT_SECONDS", "300")),
             auth_provider=e.get("AUDIT_AUTH_PROVIDER", "static"),
             auth_introspect_url=e.get("AUDIT_AUTH_INTROSPECT_URL", ""),
             auth_cache_seconds=float(e.get("AUDIT_AUTH_CACHE_SECONDS", "60")),
@@ -359,7 +406,8 @@ class Settings:
         return (
             f"Settings(env={self.env!r}, audit_db_url={self._redact_url(self.audit_db_url)!r}, "
             f"service_token={secret(self.service_token)!r}, "
-            f"users={len(self.users)} entries, auth_provider={self.auth_provider!r}, "
+            f"users={len(self.users)} entries, static_users={len(self.static_users)} entries, "
+            f"auth_provider={self.auth_provider!r}, "
             f"key_provider={self.key_provider!r}, "
             f"private_key_passphrase={secret(self.local_private_key_passphrase)!r}, "
             f"gateway_ingest_token={secret(self.gateway_ingest_token)!r}, "
@@ -394,6 +442,15 @@ class Settings:
             raise ValueError(
                 f"AUDIT_TRACE_RETENTION_DAYS must be between 1 and 3650, got {self.trace_retention_days}"
             )
+        if not 1 <= self.login_max_failures <= 1000:
+            raise ValueError(
+                f"AUDIT_LOGIN_MAX_FAILURES must be between 1 and 1000, got {self.login_max_failures}"
+            )
+        if not 1 <= self.login_lockout_seconds <= 86400:
+            raise ValueError(
+                "AUDIT_LOGIN_LOCKOUT_SECONDS must be between 1 and 86400, "
+                f"got {self.login_lockout_seconds}"
+            )
         if not 1 <= self.audit_archive_after_days <= self.trace_retention_days:
             raise ValueError(
                 "AUDIT_ARCHIVE_AFTER_DAYS must be >= 1 and <= AUDIT_TRACE_RETENTION_DAYS "
@@ -419,6 +476,33 @@ def _parse_users(raw: str) -> tuple[UserEntry, ...]:
             raise ValueError(f"AUDIT_USERS entry {chunk!r} must be token:username:role")
         entry = UserEntry(token=parts[0].strip(), username=parts[1].strip(), role=parts[2].strip())
         entry.validate()
+        users.append(entry)
+    return tuple(users)
+
+
+def _parse_static_users(raw: str) -> tuple[StaticUserEntry, ...]:
+    """Parse ``AUDIT_STATIC_USERS`` — ``username:password:role``, comma separated.
+
+    A password containing ``:`` or ``,`` cannot be expressed in this format;
+    such credentials are simply not supported (documented in .env.example).
+    Usernames must be unique so a login resolves to exactly one account.
+    """
+    users: list[StaticUserEntry] = []
+    seen: set[str] = set()
+    for chunk in raw.split(","):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        parts = chunk.split(":")
+        if len(parts) != 3:
+            raise ValueError(f"AUDIT_STATIC_USERS entry {chunk!r} must be username:password:role")
+        entry = StaticUserEntry(
+            username=parts[0].strip(), password=parts[1].strip(), role=parts[2].strip()
+        )
+        entry.validate()
+        if entry.username in seen:
+            raise ValueError(f"AUDIT_STATIC_USERS declares {entry.username!r} more than once")
+        seen.add(entry.username)
         users.append(entry)
     return tuple(users)
 

@@ -90,9 +90,8 @@ scrape_configs:
           source: timestamp
           format: RFC3339Nano
           action_on_failure: skip
-      - output:
-          # drop extracted copies from the label set; the line is untouched
-          source: ""
+      # NOTE(local-deploy): 原配置此处有 `output: source: ""`（意在丢弃提取副本），
+      # promtail 3.5 校验拒绝空 source；删除该 stage，日志行本就原样透传。
 
   # Optional: for deployments that deliberately also write container logs to
   # files (bind-mounted /var/log/openagent from a sidecar). It only reads

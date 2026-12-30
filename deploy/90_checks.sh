@@ -15,7 +15,9 @@ FAIL=0
 
 check() {
   local desc="$1" sql="$2" user="$3" pwd="$4" expect="$5"
-  if PGPASSWORD="$pwd" psql -h 127.0.0.1 -U "$user" -d "$DB" -tAc "$sql" >/dev/null 2>&1; then
+  # NOTE(local-deploy): init 阶段 postgres 临时服务器只监听 Unix socket（无 TCP），
+  # 故不使用 -h 127.0.0.1；socket 认证在 init 期为 trust。
+  if PGPASSWORD="$pwd" psql -U "$user" -d "$DB" -tAc "$sql" >/dev/null 2>&1; then
     actual="allowed"
   else
     actual="denied"

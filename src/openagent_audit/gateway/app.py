@@ -238,7 +238,11 @@ def _authorize(settings: Settings, request: Request) -> bool:
     api_key = request.headers.get("x-api-key", "").strip()
     if api_key:
         candidates.append(api_key)
-    return any(hmac.compare_digest(token, expected) for token in candidates)
+    # ``compare_digest`` only accepts ASCII str; a non-ASCII bearer header would raise
+    # TypeError and surface as HTTP 500. Compare the UTF-8 bytes instead so any
+    # input simply fails the comparison (401).
+    expected_bytes = expected.encode()
+    return any(hmac.compare_digest(token.encode(), expected_bytes) for token in candidates)
 
 
 async def _read_body_limited(request: Request, limit: int) -> bytes | None:
