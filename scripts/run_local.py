@@ -20,7 +20,6 @@ import argparse
 import hashlib
 import os
 import pathlib
-import secrets
 import sys
 import tempfile
 
@@ -29,11 +28,14 @@ sys.path.insert(0, str(ROOT / "src"))
 
 DEMO_USERS = "demo-alice:alice:user,demo-bob:bob:user"
 ADMIN_USERNAME = "admin"
-# Generated per run and printed once at startup. A committed constant would be a
-# well-known password that ends up copy-pasted into a real .env.
-ADMIN_PASSWORD = secrets.token_urlsafe(12)
 TEST_USERNAME = "test"
-TEST_PASSWORD = secrets.token_urlsafe(12)
+# Credentials are supplied by the developer through the environment, never generated,
+# printed, or written to disk by this script:
+#   AUDIT_LOCAL_ADMIN_PASSWORD  -> enables the admin step-up account
+#   AUDIT_LOCAL_TEST_PASSWORD   -> enables the expiring test account
+# Unset means the account is unavailable for this run; the banner explains how to set it.
+ADMIN_PASSWORD = os.environ.get("AUDIT_LOCAL_ADMIN_PASSWORD", "")
+TEST_PASSWORD = os.environ.get("AUDIT_LOCAL_TEST_PASSWORD", "")
 
 
 def main() -> int:
@@ -78,11 +80,11 @@ def main() -> int:
             "AUDIT_ENV": "local",
             "AUDIT_USERS": DEMO_USERS,
             "AUDIT_ADMIN_USERNAME": ADMIN_USERNAME,
-            "AUDIT_ADMIN_PASSWORD_HASH": hash_admin_password(ADMIN_PASSWORD),
+            **({"AUDIT_ADMIN_PASSWORD_HASH": hash_admin_password(ADMIN_PASSWORD)} if ADMIN_PASSWORD else {}),
             "AUDIT_ADMIN_SESSION_MINUTES": "5",
             "AUDIT_ADMIN_COOLDOWN_MINUTES": "10",
             "AUDIT_TEST_USERNAME": TEST_USERNAME,
-            "AUDIT_TEST_PASSWORD": TEST_PASSWORD,
+            **({"AUDIT_TEST_PASSWORD": TEST_PASSWORD} if TEST_PASSWORD else {}),
             "AUDIT_TEST_SESSION_MINUTES": "60",
             "AUDIT_PRIVATE_KEY_PATH": str(private_key),
             "AUDIT_PRIVATE_KEY_PASSPHRASE": passphrase,
@@ -107,24 +109,17 @@ def main() -> int:
     print("    alice : demo-alice")
     print("    bob   : demo-bob")
     print()
-    # Generated credentials must not be echoed to the terminal (shell history, CI logs,
-    # screen shares). They go to a 0600 file under the local data directory; only its path
-    # is printed. The data directory is already outside source control and already holds
-    # this process's private key and SQLite databases, so a one-shot random dev password
-    # there is protected by the same file-system boundary as everything else. It is not
-    # a production secret: it is regenerated on every run and never leaves this machine.
-    creds = data_dir / "LOCAL_CREDENTIALS.txt"
-    creds.write_text(
-        # codeql[py/clear-text-storage-sensitive-data] - one-shot random dev password,
-        # written to a 0600 file inside this process's private temp dir (see above).
-        f"test : {TEST_USERNAME} / {TEST_PASSWORD}\n"
-        f"admin: {ADMIN_USERNAME} / {ADMIN_PASSWORD}\n",
-        encoding="utf-8",
-    )
-    creds.chmod(0o600)
-    print("  2) 测试账号（普通用户，不能登录管理员，1 小时过期）")
-    print("  3) 管理员（5 分钟有效，退出后 10 分钟内不可再登录）")
-    print(f"     账号密码已写入 {creds}（仅本机可读，不进终端输出）")
+    print("  2) 测试账号（普通用户，不能登录管理员，1 小时过期）：")
+    if TEST_PASSWORD:
+        print(f"    {TEST_USERNAME} / （由环境变量 AUDIT_LOCAL_TEST_PASSWORD 提供）")
+    else:
+        print("    未启用 —— 设置 AUDIT_LOCAL_TEST_PASSWORD 后重启即可")
+    print()
+    print("  3) 管理员（5 分钟有效，退出后 10 分钟内不可再登录）：")
+    if ADMIN_PASSWORD:
+        print(f"    {ADMIN_USERNAME} / （由环境变量 AUDIT_LOCAL_ADMIN_PASSWORD 提供）")
+    else:
+        print("    未启用 —— 设置 AUDIT_LOCAL_ADMIN_PASSWORD 后重启即可")
     print("  使用方式   : 先用 1) 或 2) 登录，再点右上角「登录管理员」")
     print("=" * 68)
 
