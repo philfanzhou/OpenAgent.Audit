@@ -142,6 +142,31 @@ class TestExtractSpanAttachments:
         marker = self._attrs(span)["langfuse.observation.input"]
         assert "⟦MEDIA#-|big.iso|application/octet-stream|9000000000⟧" in marker
 
+    @pytest.mark.parametrize(
+        "file_name, mime",
+        [
+            ("report.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+            ("report.doc", "application/msword"),
+            ("report.xls", "application/vnd.ms-excel"),
+            ("deck.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+            ("sheet.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        ],
+    )
+    def test_office_attachments_are_sealed_and_marked_like_any_other_type(self, media, file_name, mime):
+        """The gateway must not special-case media types: OpenAgent now admits these Office
+        extensions on upload, and the console renders them as downloadable attachment chips."""
+        payload = b"PK\x03\x04" + bytes(range(64))
+        span = self._span({**_media_meta(payload, mime, file_name)})
+
+        extract_span_attachments(span, media=media, protect=_NoPiiProtect())
+
+        attrs = self._attrs(span)
+        assert "openagent.attachment.0" not in attrs
+        marker = attrs["langfuse.observation.input"]
+        assert f"|{file_name}|{mime}|{len(payload)}⟧" in marker
+        key = marker.split("s3://agent-media/")[1].split("|")[0].rstrip("⟧")
+        assert media.decrypt(key) == payload
+
     def test_multiple_attachments_keep_numeric_order(self, media):
         metas = [_media_meta(bytes([i]), "text/plain", f"file-{i}.txt") for i in range(11)]
         span = self._span(*metas)
