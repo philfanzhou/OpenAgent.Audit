@@ -107,11 +107,19 @@ def main() -> int:
     print("    alice : demo-alice")
     print("    bob   : demo-bob")
     print()
-    print("  2) 测试账号（普通用户，不能登录管理员，1 小时过期）：")
-    print(f"    {TEST_USERNAME} / {TEST_PASSWORD}   (generated for this run — local demo only)")
-    print()
-    print("  3) 管理员（5 分钟有效，退出后 10 分钟内不可再登录）：")
-    print(f"    {ADMIN_USERNAME} / {ADMIN_PASSWORD}   (generated for this run — local demo only)")
+    # Generated credentials must not be echoed to the terminal (shell history, CI logs,
+    # screen shares). They go to a 0600 file under the local data directory; only its path
+    # is printed. The data directory is already outside source control.
+    creds = data_dir / "LOCAL_CREDENTIALS.txt"
+    creds.write_text(
+        f"test : {TEST_USERNAME} / {TEST_PASSWORD}\n"
+        f"admin: {ADMIN_USERNAME} / {ADMIN_PASSWORD}\n",
+        encoding="utf-8",
+    )
+    creds.chmod(0o600)
+    print("  2) 测试账号（普通用户，不能登录管理员，1 小时过期）")
+    print("  3) 管理员（5 分钟有效，退出后 10 分钟内不可再登录）")
+    print(f"     账号密码已写入 {creds}（仅本机可读，不进终端输出）")
     print("  使用方式   : 先用 1) 或 2) 登录，再点右上角「登录管理员」")
     print("=" * 68)
 
