@@ -179,6 +179,63 @@ def test_mask_seal_forward(gateway):
     assert snap["forwarded_batches"] == 1 and snap["spans_masked"] == 1
 
 
+def test_child_span_inherits_identity_from_parent(gateway):
+    """Instrumentation-created child spans carry no identity of their own.
+
+    The outbound HttpClient span for a tool call (`POST /runtime-tools/`) is parented under
+    the engine's turn span but has no conversation attribute; without inheritance it reached
+    Langfuse without a session and the console could not show tool calls under the
+    conversation ("original text but no process"). The gateway must resolve identity up the
+    parent chain. A child that appears *before* its parent in the payload must also work.
+    """
+    parent = {
+        "traceId": "b" * 32, "spanId": "a" * 16, "name": "OpenAgent.ConversationTurn",
+        "attributes": [
+            {"key": "openagent.conversation_id", "value": {"stringValue": "conv-inherit"}},
+            {"key": "openagent.user_id", "value": {"stringValue": "usr-child"}},
+            {"key": "agent.id", "value": {"stringValue": "ry-solve"}},
+        ],
+    }
+    child = {
+        "traceId": "b" * 32, "spanId": "c" * 16, "parentSpanId": "a" * 16,
+        "name": "POST /runtime-tools/", "attributes": [
+            {"key": "http.method", "value": {"stringValue": "POST"}},
+        ],
+    }
+    grandchild = {
+        "traceId": "b" * 32, "spanId": "d" * 16, "parentSpanId": "c" * 16,
+        "name": "OpenAgent.RuntimeTool.Invoke", "attributes": [],
+    }
+    payload = {"resourceSpans": [{"resource": {"attributes": []}, "scopeSpans": [
+        {"scope": {"name": "openagent-engine"}, "spans": [grandchild, child, parent]}  # children first
+    ]}]}
+    r = gateway["client"].post("/v1/traces", json=payload, headers={"Authorization": "Bearer gw-secret"})
+    assert r.status_code == 200
+
+    spans = gateway["forwarded"][0]["resourceSpans"][0]["scopeSpans"][0]["spans"]
+    by_id = {s["spanId"]: s for s in spans}
+    for span_id in ("c" * 16, "d" * 16):
+        keys = {a["key"]: a.get("value", {}).get("stringValue") for a in by_id[span_id]["attributes"]}
+        assert keys["langfuse.session.id"] == "conv-inherit", span_id
+        assert keys["langfuse.user.id"] == "usr-child", span_id
+        assert keys["langfuse.tag.agent"] == "agent:ry-solve", span_id
+
+
+def test_child_span_with_unrelated_parent_does_not_invent_identity(gateway):
+    """A child whose parent is not in the batch (exported separately) must not guess."""
+    orphan = {
+        "traceId": "e" * 32, "spanId": "f" * 16, "parentSpanId": "9" * 16,
+        "name": "POST /runtime-tools/", "attributes": [],
+    }
+    payload = {"resourceSpans": [{"resource": {"attributes": []}, "scopeSpans": [
+        {"scope": {"name": "openagent-engine"}, "spans": [orphan]}]}]}
+    r = gateway["client"].post("/v1/traces", json=payload, headers={"Authorization": "Bearer gw-secret"})
+    assert r.status_code == 200
+    span = gateway["forwarded"][0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+    keys = {a["key"] for a in span["attributes"]}
+    assert "langfuse.session.id" not in keys
+
+
 def test_fail_closed_on_vault_failure(tmp_path, keypair):
     """Masking/vault failure -> batch dropped, nothing forwarded, 500."""
     class FailingVault:

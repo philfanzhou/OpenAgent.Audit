@@ -377,6 +377,7 @@ def mask_span(
     user_attrs: tuple[str, ...],
     agent_attrs: tuple[str, ...],
     protect=None,
+    inherited: dict[str, str | None] | None = None,
 ) -> None:
     """Mask content attributes of one span in place and stamp identifiers.
 
@@ -386,7 +387,12 @@ def mask_span(
     *protect* is the batch-aware masking callable; when omitted a per-call
     pipeline write is used (the historical behaviour).
     """
-    session_id = _first_attr(span, session_attrs)
+    # Identify this span from its own attributes, falling back to what its parent carried.
+    # Instrumentation-created child spans (e.g. the outbound HttpClient span for a tool
+    # call) have no identity attributes of their own; without inheritance they reach
+    # Langfuse with no session and the console cannot show them under the conversation.
+    inherited = inherited or {}
+    session_id = _first_attr(span, session_attrs) or inherited.get("session")
     if protect is None:
         protect = _resolve_protect(
             pipeline,
@@ -394,8 +400,8 @@ def mask_span(
             session_id=session_id,
         )
 
-    user_id = _first_attr(span, user_attrs)
-    agent_id = _first_attr(span, agent_attrs)
+    user_id = _first_attr(span, user_attrs) or inherited.get("user")
+    agent_id = _first_attr(span, agent_attrs) or inherited.get("agent")
 
     prefixes = tuple(content_prefixes)
     _mask_span_attributes(span, prefixes, protect)
@@ -554,6 +560,38 @@ def process_otlp_payload(
     trace_id = _hex_trace_id(first_span.get("traceId"))
     session_id = _first_attr(first_span, session_attrs) if first_span else None
 
+    # Identity lookup by span id so child spans can inherit session/user/agent from their
+    # parent. OTLP span ids are opaque bytes (base64 on the wire); key by the raw value.
+    # Built once up front because a child may precede its parent in the payload.
+    identity_by_span: dict[str, dict[str, str | None]] = {}
+    parent_by_span: dict[str, str | None] = {}
+    for span in iter_spans(payload):
+        if not isinstance(span, dict):
+            continue
+        span_id = span.get("spanId")
+        if span_id is None:
+            continue
+        own = {
+            "session": _first_attr(span, session_attrs),
+            "user": _first_attr(span, user_attrs),
+            "agent": _first_attr(span, agent_attrs),
+        }
+        if any(own.values()):
+            identity_by_span[span_id] = own
+        parent_by_span[span_id] = span.get("parentSpanId")
+
+    def _inherited_for(span: JsonDict) -> dict[str, str | None]:
+        """Walk up the parent chain until a span that carries identity is found."""
+        seen: set[str] = set()
+        parent = span.get("parentSpanId")
+        while parent and parent not in seen and parent in parent_by_span:
+            seen.add(parent)
+            found = identity_by_span.get(parent)
+            if found:
+                return found
+            parent = parent_by_span.get(parent)
+        return {}
+
     span_count = 0
     with pipeline.batch(trace_id=trace_id, session_id=session_id) as batch:
         if not isinstance(payload, dict):
@@ -599,6 +637,7 @@ def process_otlp_payload(
                         user_attrs=user_attrs,
                         agent_attrs=agent_attrs,
                         protect=batch.protect,
+                        inherited=_inherited_for(span),
                     )
                     if pending_markers:
                         _append_attachment_markers(span, pending_markers)
