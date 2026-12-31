@@ -61,7 +61,12 @@ services:
       echo 'buckets ready'"
 
   langfuse-worker:
-    image: langfuse/langfuse-worker:4
+    # Pinned on purpose (was the floating `:4` tag). A floating tag makes it
+    # impossible to tell which release a deployment actually runs, and 4.0.0
+    # through 4.105.0 ship CVE-2026-160460 — critical RCE via the "add
+    # observations to dataset" batch action. Upgrade both Langfuse images
+    # together and to the same version.
+    image: langfuse/langfuse-worker:4.107.0
     depends_on:
       postgres: { condition: service_healthy }
       clickhouse: { condition: service_started }
@@ -87,9 +92,18 @@ services:
       LANGFUSE_S3_EVENT_UPLOAD_REGION: us-east-1
       # Media is uploaded by the application (client-side encrypted) —
       # deliberately NOT configuring LANGFUSE_S3_MEDIA_UPLOAD_*.
+      # Self-service sign-up is closed by default. Langfuse otherwise lets any
+      # caller of the console register, create a project and gain dataset-edit
+      # permission, which is exactly the precondition CVE-2026-160460 needs.
+      # Only affects *creating* users; existing accounts still sign in.
+      AUTH_DISABLE_SIGNUP: ${LANGFUSE_DISABLE_SIGNUP:-true}
+      # Defense in depth: the vulnerable batch-action consumer stays off even
+      # after the version pin, so a future regression in this feature cannot
+      # reach the worker. The audit plane never uses Langfuse batch actions.
+      QUEUE_CONSUMER_BATCH_ACTION_QUEUE_IS_ENABLED: "false"
 
   langfuse-web:
-    image: langfuse/langfuse:4
+    image: langfuse/langfuse:4.107.0
     depends_on:
       postgres: { condition: service_healthy }
     ports: ["3000:3000"]
