@@ -26,7 +26,17 @@ services:
     environment:
       CLICKHOUSE_USER: clickhouse
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?}
-    volumes: [clickhouse:/var/lib/clickhouse]
+    volumes:
+      - clickhouse:/var/lib/clickhouse
+      # Keeper + macros + single-node cluster definition: Langfuse >= 4.107
+      # runs ClickHouse migrations with ON CLUSTER default and
+      # ReplicatedMergeTree, which need ZooKeeper (built-in Keeper here) and
+      # {shard}/{replica} macros. Without this file langfuse-web exits on
+      # startup with code 139 "There is no Zookeeper configuration in server
+      # config" / "No macro 'shard' in config". See PR documenting the
+      # 2026-12-31 deployment. Required on every (re)creation of this
+      # container — single-node deployment.
+      - ./deploy/clickhouse-keeper.xml:/etc/clickhouse-server/config.d/keeper.xml:ro
 
   redis:
     image: redis:7

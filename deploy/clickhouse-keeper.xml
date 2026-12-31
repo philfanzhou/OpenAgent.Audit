@@ -1,0 +1,51 @@
+<clickhouse>
+    <!-- 单节点宏定义，让 ReplicatedMergeTree 能解析 {shard} {replica}。
+         缺少这两个宏时，Langfuse 4.107.0 的迁移
+         （CREATE TABLE ... ON CLUSTER default ... ENGINE = ReplicatedMergeTree）
+         会以 code 139 "No macro 'shard' in config" 失败。 -->
+    <macros>
+        <shard>shard1</shard>
+        <replica>replica1</replica>
+    </macros>
+
+    <!-- 内置 Keeper：单节点，无需额外容器/镜像。
+         Langfuse 4.107.0 的迁移使用 ON CLUSTER default 语法，要求 ZooKeeper/Keeper；
+         25.12 版 ClickHouse 自带 Keeper，启用后 ruok -> imok。 -->
+    <keeper_server>
+        <tcp_port>9181</tcp_port>
+        <server_id>1</server_id>
+        <log_storage_path>/var/lib/clickhouse/coordination/log</log_storage_path>
+        <snapshot_storage_path>/var/lib/clickhouse/coordination/snapshots</snapshot_storage_path>
+        <coordination_settings>
+            <operation_timeout_ms>10000</operation_timeout_ms>
+            <session_timeout_ms>30000</session_timeout_ms>
+        </coordination_settings>
+        <raft_configuration>
+            <server>
+                <id>1</id>
+                <hostname>127.0.0.1</hostname>
+                <port>9234</port>
+            </server>
+        </raft_configuration>
+    </keeper_server>
+
+    <!-- ZooKeeper 客户端指向内置 Keeper -->
+    <zookeeper replace="1">
+        <node>
+            <host>127.0.0.1</host>
+            <port>9181</port>
+        </node>
+    </zookeeper>
+
+    <!-- 单节点 default 集群，让 ON CLUSTER default 能找到自己 -->
+    <remote_servers replace="1">
+        <default>
+            <shard>
+                <replica>
+                    <host>127.0.0.1</host>
+                    <port>9000</port>
+                </replica>
+            </shard>
+        </default>
+    </remote_servers>
+</clickhouse>
