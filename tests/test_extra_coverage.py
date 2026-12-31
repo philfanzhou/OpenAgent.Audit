@@ -49,7 +49,8 @@ def test_decrypt_media_tamper_rejected(cipher, tmp_path):
     failure = list(db.iter_audit())[-1]
     assert failure.action == "DECRYPT_FAILED"
     assert failure.object_id == ref.key
-    assert failure.detail["reason"] == "tampered_or_wrong_key"
+    # 原因已细分：信封无法解析属于“校验不通过”，而非“密钥轮换”
+    assert failure.detail["reason"] == "tampered"
 
 
 def test_decrypt_app_builds_from_env(cipher, tmp_path, monkeypatch):

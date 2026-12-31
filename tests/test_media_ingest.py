@@ -601,3 +601,47 @@ class TestMediaEndpoint:
             )
             assert resp.headers["content-disposition"] == "inline", passive
             assert resp.headers["content-type"].startswith(passive), passive
+
+    def test_wrong_key_is_reported_as_key_rotation_not_corruption(self, media_console):
+        """生产反馈：附件解密一律报“密文损坏或密钥不匹配”，运维无法判断该配旧私钥
+        还是该查数据。用另一把密钥对加密的对象必须被明确报成“密钥已轮换”。"""
+        from openagent_audit.crypto.envelope import RsaEnvelopeCipher
+        from openagent_audit.crypto.keys import generate_keypair, load_public_key
+        from openagent_audit.media.objectstore import LocalObjectStore
+        from openagent_audit.media.service import MediaService
+
+        other_public, _ = generate_keypair(b"a-different-passphrase")
+        other = MediaService(
+            RsaEnvelopeCipher(load_public_key(other_public)),
+            LocalObjectStore(media_console["container"].settings.object_store_root),
+            bucket="agent-media",
+        )
+        ref = other.encrypt_and_upload(b"sealed by another key", "text/plain")
+
+        media_console["as_admin"]()
+        resp = media_console["client"].get("/v1/media", params={"key": ref.key, "mime": "text/plain"})
+
+        assert resp.status_code == 422
+        assert "另一把密钥" in resp.json()["detail"]
+        assert "AUDIT_RETIRED_PRIVATE_KEY_PATHS" in resp.json()["detail"]
+        # 审计日志同样记下可区分的原因
+        failed = [e for e in media_console["container"].db.iter_audit() if e.action == "DECRYPT_FAILED"]
+        assert failed and failed[-1].detail["reason"] == "wrong_key"
+
+    def test_damaged_ciphertext_is_reported_as_corruption(self, media_console):
+        """对象内容被改写（DEK 仍能解开，但 AES-GCM 校验失败）应报“校验不通过”，
+        与密钥轮换区分开。"""
+        from openagent_audit.media.objectstore import LocalObjectStore
+
+        container = media_console["container"]
+        store = LocalObjectStore(container.settings.object_store_root)
+        sealed = store.get(media_console["ref"].key)
+        # 翻转密文体末尾若干字节：信封头与 wrapped DEK 保持完好，只有 AES-GCM 校验失败
+        store.put(media_console["ref"].key, sealed[:-8] + bytes(b ^ 0xFF for b in sealed[-8:]))
+
+        media_console["as_admin"]()
+        resp = media_console["client"].get("/v1/media", params={"key": media_console["ref"].key, "mime": "text/plain"})
+
+        assert resp.status_code == 422
+        assert "校验不通过" in resp.json()["detail"]
+        assert "另一把密钥" not in resp.json()["detail"]
