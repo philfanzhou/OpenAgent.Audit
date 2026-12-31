@@ -56,20 +56,40 @@ services:
     image: minio/mc
     depends_on:
       minio: { condition: service_started }
+    # One-shot job: run to completion, never restart. Kept explicit so
+    # "did it finish?" has a definite answer (see the verification loop below).
+    restart: "no"
     # The mc image has no MINIO_ROOT_* variables of its own; they must be
     # passed in explicitly or the alias is created with empty credentials
     # (reported as a 127/exit failure during initialisation).
     environment:
       MC_HOST_LOCAL: http://${MINIO_ROOT_USER:?}:${MINIO_ROOT_PASSWORD:?}@minio:9000
-    entrypoint: >
-      /bin/sh -c "
-      set -e;
+    # `mc` exits 0 even when it fails (verified against a live MinIO: a
+    # missing bucket and wrong credentials both return 0), and
+    # `mc mb --ignore-existing` likewise never signals "could not create".
+    # So this job used to look green while leaving buckets uncreated — in
+    # production agent-media and audit-archive were never created and the
+    # gap went unnoticed for six weeks. Verify by listing the top level,
+    # which only shows buckets that really exist, and fail the job when any
+    # of the three is absent.
+    # `$$b`, not `$b`: Compose interpolates `$VAR` in the entrypoint before
+    # the container sees it, which turned the loop variable into an empty
+    # string and made the check below fail every time. `$$` is Compose's
+    # escape for a literal dollar sign, so the shell receives `$b`.
+    # `|` (literal block) keeps the newlines so the script reads like the
+    # shell it is. The whole script is one double-quoted argument to -c, so
+    # nothing inside may use `"`.
+    entrypoint: |
+      /bin/sh -c "set -e;
       timeout 90s mc ready LOCAL;
       mc mb --ignore-existing LOCAL/langfuse-events;
       mc mb --ignore-existing LOCAL/agent-media;
       mc mb --ignore-existing --with-lock LOCAL/audit-archive;
+      mc ls LOCAL/ > /tmp/buckets.txt;
+      for b in langfuse-events agent-media audit-archive; do
+      grep -qw -- $ /tmp/buckets.txt || { echo FATAL: bucket $ missing after init >&2; cat /tmp/buckets.txt >&2; exit 1; };
+      done;
       echo 'buckets ready'"
-
   langfuse-worker:
     # Pinned on purpose (was the floating `:4` tag). A floating tag makes it
     # impossible to tell which release a deployment actually runs, and 4.0.0
