@@ -26,10 +26,12 @@ async function load() {
   error.value = ''
   const id = sessionId.value
   traces.value = []
+  expanded.value = {}
   try {
     const data = await api.session(id)
     if (id !== sessionId.value) return // 已切换到别的会话
     traces.value = data.traces ?? []
+    autoExpandIfOnlyProcess(traces.value)
   } catch (err) {
     if (id === sessionId.value) error.value = err.message || '加载会话失败'
   } finally {
@@ -135,6 +137,47 @@ function hasConversationContent(trace) {
   )
 }
 
+// ── 对话正文 vs 过程记录 ──
+// 审计员首先要看“用户问了什么、模型答了什么、带了什么附件”；工具调用和思考过程
+// 是支撑材料，数量多、篇幅长，默认收起，点击才展开。
+function isProcessObservation(o) {
+  const type = String(o.type || '').toLowerCase()
+  const name = String(o.name || '').toLowerCase()
+  return type.startsWith('tool') || name.startsWith('think') || name.includes('reasoning') || name === 'skill'
+}
+
+function conversationObservations(trace) {
+  return (trace.observations || []).filter((o) => !isProcessObservation(o))
+}
+
+function processObservations(trace) {
+  return (trace.observations || []).filter(isProcessObservation)
+}
+
+function processKind(o) {
+  const name = String(o.name || '').toLowerCase()
+  if (name.startsWith('think') || name.includes('reasoning')) return '思考'
+  return 'TOOL'
+}
+
+// 每条 trace 独立记录展开状态；默认收起。
+const expanded = ref({})
+function toggleProcess(traceId) {
+  expanded.value = { ...expanded.value, [traceId]: !expanded.value[traceId] }
+}
+
+// 一条 trace 只有过程记录、没有任何对话正文时，过程就是它的全部内容：
+// 这时默认展开，否则该卡片除提示外一片空白。
+function autoExpandIfOnlyProcess(traces) {
+  const next = { ...expanded.value }
+  for (const t of traces) {
+    if (!(t.trace_id in next) && conversationObservations(t).length === 0 && processObservations(t).length > 0) {
+      next[t.trace_id] = true
+    }
+  }
+  expanded.value = next
+}
+
 // 工具 span 的 input 若上游直接 ToString() 了 .NET 对象，会以类型名形式出现；
 // 识别后显示为占位说明，而不是一串对审计员无意义的类型签名。
 function isUnserializedDotNetObject(text) {
@@ -231,7 +274,8 @@ watch(sessionId, () => {
         description="该会话仅上报了工具调用，对话正文未被上游 Agent 写入审计链路。下方为工具的入参与返回结果，不是用户提问或模型回答。"
       />
 
-      <div v-for="o in t.observations" :key="o.id || o.name" class="observation">
+      <!-- 对话正文：用户提问 / 模型回答 / 附件。默认展开，审计员一眼看到“聊了什么”。 -->
+      <div v-for="o in conversationObservations(t)" :key="o.id || o.name" class="observation">
         <p class="obs-head">
           <span class="obs-kind-label">{{ o.type }}</span>
           <span class="obs-name">{{ o.name }}</span>
@@ -307,6 +351,54 @@ watch(sessionId, () => {
                 </span>
                 <span class="att-state" :class="mediaState(seg).cls">{{ mediaState(seg).label }}</span>
               </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 过程记录：工具调用 / 思考过程。默认收起，点击才展开，避免淹没对话正文。 -->
+      <div v-if="processObservations(t).length" class="process-block">
+        <button
+          class="process-toggle"
+          type="button"
+          :aria-expanded="expanded[t.trace_id] ? 'true' : 'false'"
+          @click="toggleProcess(t.trace_id)"
+        >
+          <span class="process-caret" :class="{ 'is-open': expanded[t.trace_id] }">▸</span>
+          工具调用 / 思考过程（{{ processObservations(t).length }} 条）
+          <span class="text-secondary small">{{ expanded[t.trace_id] ? '点击收起' : '点击展开' }}</span>
+        </button>
+        <div v-if="expanded[t.trace_id]" class="process-body">
+          <div v-for="o in processObservations(t)" :key="'p-' + (o.id || o.name)" class="observation is-process">
+            <p class="obs-head">
+              <span class="obs-kind-label">{{ processKind(o) }}</span>
+              <span class="obs-name">{{ o.name }}</span>
+              <span v-if="o.latency_ms" class="text-secondary small">{{ o.latency_ms }}ms</span>
+            </p>
+
+            <div v-if="o.input" class="msg msg-user is-process-input">
+              <div class="msg-label label-user">入参</div>
+              <div class="msg-body">
+                <template v-for="(seg, idx) in messageParts(o.input).text" :key="'pi' + idx">
+                  <span v-if="seg.type === 'text' && isUnserializedDotNetObject(seg.text)" class="ent-chip" title="上游以 .NET 类型名上报，参数内容未被序列化">
+                    [未序列化的参数对象]
+                  </span>
+                  <span v-else-if="seg.type === 'text'">{{ seg.text }}</span>
+                  <span v-else-if="revealed[seg.entityId]" class="ent-revealed">{{ revealed[seg.entityId] }}</span>
+                  <button v-else class="ent-chip" :title="seg.entityType" @click="onChipClick(seg)">{{ seg.mask }}</button>
+                </template>
+              </div>
+            </div>
+
+            <div v-if="o.output" class="msg msg-agent is-process-output">
+              <div class="msg-label label-agent">返回</div>
+              <div class="msg-body">
+                <template v-for="(seg, idx) in messageParts(o.output).text" :key="'po' + idx">
+                  <span v-if="seg.type === 'text'">{{ seg.text }}</span>
+                  <span v-else-if="revealed[seg.entityId]" class="ent-revealed">{{ revealed[seg.entityId] }}</span>
+                  <button v-else class="ent-chip" :title="seg.entityType" @click="onChipClick(seg)">{{ seg.mask }}</button>
+                </template>
+              </div>
             </div>
           </div>
         </div>
@@ -428,6 +520,20 @@ watch(sessionId, () => {
 .media-footer-actions { display: flex; gap: 8px; }
 .meta-line { color: #475569; font-size: 13px; margin: 0 0 6px; }
 .content-warning { margin: 0 0 8px; width: auto; }
+
+/* ── 过程记录折叠区：对话正文在前，工具/思考默认收起 ── */
+.process-block { margin-top: 12px; border-top: 1px dashed var(--el-border-color); padding-top: 8px; }
+.process-toggle {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 6px 4px; border: 0; background: transparent; cursor: pointer;
+  color: var(--el-text-color-primary); font-size: 13px; text-align: left;
+}
+.process-toggle:hover { color: var(--el-color-primary); }
+.process-caret { display: inline-block; transition: transform 0.15s; font-size: 12px; }
+.process-caret.is-open { transform: rotate(90deg); }
+.process-body { padding: 4px 0 0 12px; border-left: 2px solid var(--el-fill-color); margin-left: 6px; }
+.observation.is-process .obs-head { margin: 12px 0 6px; }
+.is-process .msg { opacity: 0.92; }
 .obs-head { margin: 16px 0 8px; display: flex; align-items: center; gap: 8px; }
 .obs-kind-label { font-size: 11.5px; font-weight: 600; color: #94a3b8;
   text-transform: uppercase; letter-spacing: 0.04em; }

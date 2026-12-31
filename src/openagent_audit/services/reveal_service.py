@@ -23,7 +23,7 @@ import base64
 from dataclasses import dataclass
 
 from openagent_audit.media.objectstore import validate_key
-from openagent_audit.services.decrypt_client import DecryptGateway
+from openagent_audit.services.decrypt_client import DecryptGateway, UpstreamDecryptError
 
 
 class RevealError(Exception):
@@ -155,6 +155,10 @@ class RevealService:
             )
         except (KeyError, FileNotFoundError):
             raise RevealError("not_found", "附件不存在或已被清理。", 404) from None
+        except UpstreamDecryptError as exc:
+            # decrypt-svc already names the cause (key rotation vs. damage);
+            # surface it instead of re-wrapping it into one blanket message.
+            raise RevealError("decrypt_failed", exc.detail, exc.status_code) from None
         except RevealError:
             raise
         except Exception as exc:

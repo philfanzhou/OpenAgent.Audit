@@ -17,6 +17,51 @@ from typing import Protocol
 import httpx
 
 
+class UpstreamDecryptError(Exception):
+    """decrypt-svc refused a request and explained why.
+
+    Carries the service's own ``detail`` so the console can tell a key
+    rotation problem from data corruption instead of showing one blanket
+    "tampered or wrong key" message.
+    """
+
+    def __init__(self, detail: str, status_code: int) -> None:
+        super().__init__(detail)
+        self.detail = detail
+        self.status_code = status_code
+
+
+def _upstream_detail(resp: httpx.Response) -> str:
+    """Extract the human-readable ``detail`` from a decrypt-svc error."""
+    try:
+        body = resp.json()
+    except ValueError:
+        return "解密服务返回了无法解析的错误。"
+    detail = body.get("detail") if isinstance(body, dict) else None
+    return detail if isinstance(detail, str) and detail else "解密服务拒绝了该请求。"
+
+
+def _decrypt_failure_detail(exc: Exception) -> str:
+    """Name the cause of a failed ``cipher.open`` from its exception message.
+
+    ``RsaEnvelopeCipher.open`` reports *why* it failed: a DEK that cannot be
+    unwrapped means the payload was sealed for a different key pair (rotation
+    without keeping the retired private key as
+    ``AUDIT_RETIRED_PRIVATE_KEY_PATHS``), whereas an AES-GCM authentication
+    failure means the DEK opened but the ciphertext or its AAD does not match
+    (damaged object, or written under a different object key). Collapsing both
+    into one message left operators unable to tell a rotation problem from
+    data corruption.
+    """
+    message = str(exc)
+    if "wrong key" in message or "unwrap" in message.lower():
+        return (
+            "解密失败：该数据是用另一把密钥加密的（密钥已轮换，但旧私钥未配置为 "
+            "AUDIT_RETIRED_PRIVATE_KEY_PATHS）。"
+        )
+    return "解密失败：密文校验不通过（对象损坏或与加密时的标识不一致）。"
+
+
 class DecryptGateway(Protocol):
     """Decrypt one entity or attachment on behalf of an administrator."""
 
@@ -64,7 +109,8 @@ class HttpDecryptService:
             json={"entity_id": entity_id, "actor": actor, "session_user": session_user},
             headers=self._auth_headers,
         )
-        resp.raise_for_status()
+        if resp.status_code >= 400:
+            raise UpstreamDecryptError(_upstream_detail(resp), resp.status_code)
         return base64.b64decode(resp.json()["plaintext_b64"])
 
     def decrypt_media(self, object_key: str, *, actor: str, session_user: str) -> bytes:
@@ -73,7 +119,8 @@ class HttpDecryptService:
             json={"object_key": object_key, "actor": actor, "session_user": session_user},
             headers=self._auth_headers,
         )
-        resp.raise_for_status()
+        if resp.status_code >= 400:
+            raise UpstreamDecryptError(_upstream_detail(resp), resp.status_code)
         return resp.content
 
     @property
@@ -136,10 +183,23 @@ class InProcessDecryptService:
             raise RuntimeError("object store is not configured")
         sealed = self._store.get(object_key)
         # Media is stored encrypted with AAD = object key (same as decrypt-svc).
-        plaintext = self._cipher.open(
-            sealed.decode("ascii") if isinstance(sealed, bytes) else sealed,
-            aad=object_key.encode("utf-8"),
-        )
+        try:
+            plaintext = self._cipher.open(
+                sealed.decode("ascii") if isinstance(sealed, bytes) else sealed,
+                aad=object_key.encode("utf-8"),
+            )
+        except Exception as exc:
+            detail = _decrypt_failure_detail(exc)
+            # 与 decrypt-svc 一致：失败也必须留痕，否则单进程部署下解密失败无从追查。
+            self._record_decrypt(
+                actor=actor,
+                session_user=session_user,
+                action="DECRYPT_FAILED",
+                object_type="media",
+                object_id=object_key,
+                detail={"reason": "wrong_key" if "另一把密钥" in detail else "tampered"},
+            )
+            raise UpstreamDecryptError(detail, 422) from exc
         self._record_decrypt(
             actor=actor,
             session_user=session_user,

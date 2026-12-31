@@ -36,6 +36,7 @@ from openagent_audit.bootstrap import (
     build_object_store,
 )
 from openagent_audit.config import Settings
+from openagent_audit.services.decrypt_client import _decrypt_failure_detail
 
 
 class CipherLike(Protocol):
@@ -87,10 +88,15 @@ def _check_service_token(request: Request, token: str) -> None:
         raise HTTPException(status_code=401, detail="服务令牌无效")
 
 
-def _decrypt_failed() -> HTTPException:
-    """Build the one error raised when a ciphertext cannot be opened."""
-    return HTTPException(status_code=422, detail="解密失败（密文损坏或密钥不匹配）")
-
+def _decrypt_failed(exc: Exception) -> tuple[HTTPException, str]:
+    """Build the error raised when a ciphertext cannot be opened.
+    Returns the HTTP error and a short machine-readable ``reason`` for the
+    audit record, keeping the distinction between a key rotation problem and
+    data corruption (see ``_decrypt_failure_detail``).
+    """
+    detail = _decrypt_failure_detail(exc)
+    reason = "wrong_key" if "另一把密钥" in detail else "tampered"
+    return HTTPException(status_code=422, detail=detail), reason
 
 def create_decrypt_app(deps: DecryptServiceDeps) -> FastAPI:
     app = FastAPI(title="openagent-audit decrypt-svc", docs_url=None, redoc_url=None)
@@ -114,10 +120,10 @@ def create_decrypt_app(deps: DecryptServiceDeps) -> FastAPI:
 
         try:
             plaintext = deps.cipher.open(row.ciphertext, aad=body.entity_id.encode("ascii"))
-        except Exception:
-            _record_event(body, "DECRYPT_FAILED", body.entity_id,
-                          {"reason": "tampered_or_wrong_key"})
-            raise _decrypt_failed() from None
+        except Exception as exc:
+            error, reason = _decrypt_failed(exc)
+            _record_event(body, "DECRYPT_FAILED", body.entity_id, {"reason": reason})
+            raise error from None
 
         _record_event(body, "DECRYPT_PERFORMED", body.entity_id,
                       {"entity_type": row.entity_type})
@@ -144,10 +150,10 @@ def create_decrypt_app(deps: DecryptServiceDeps) -> FastAPI:
                 payload.decode("ascii") if isinstance(payload, bytes) else payload,
                 aad=body.object_key.encode("utf-8"),
             )
-        except Exception:
-            _record_event(body, "DECRYPT_FAILED", body.object_key,
-                          {"reason": "tampered_or_wrong_key"})
-            raise _decrypt_failed() from None
+        except Exception as exc:
+            error, reason = _decrypt_failed(exc)
+            _record_event(body, "DECRYPT_FAILED", body.object_key, {"reason": reason})
+            raise error from None
 
         _record_event(body, "MEDIA_DECRYPT_PERFORMED", body.object_key, {})
         return Response(content=plaintext, media_type="application/octet-stream")
